@@ -481,5 +481,25 @@ namespace CardboardXR.Demos.Workshop.Tests
             Assert.That(PointerMath.StickTo(ray, new[] { At(4f) }, 0, 3.5f, 5f), Is.EqualTo(0), "but already on it, it holds");
             Assert.That(PointerMath.StickTo(ray, new[] { At(6f) }, 0, 3.5f, 5f), Is.EqualTo(-1), "until well off it");
         }
+
+        [Test]
+        public void TheDialStepsOnceThenRepeatsThenSpeedsUp()
+        {
+            var dial = new DialStepper();
+            Assert.That(dial.Update(0.4f, 0f), Is.EqualTo(0), "under the threshold");
+            Assert.That(dial.Update(0.8f, 0f), Is.EqualTo(1), "a step as it passes");
+            Assert.That(dial.Update(0.8f, 0.2f), Is.EqualTo(0), "held, not yet a repeat");
+            Assert.That(dial.Update(0.8f, 0.3f), Is.EqualTo(1), "the first repeat");
+            Assert.That(dial.Update(0.4f, 0.4f), Is.EqualTo(0), "back under the threshold but over the release: still held");
+            Assert.That(dial.Held, Is.True);
+            var steps = 0;
+            for (var t = 0.45f; t <= 2.0f; t += 0.01f)
+                steps += dial.Update(1f, t);
+            Assert.That(steps, Is.GreaterThan(5), "faster after a while");
+            Assert.That(dial.Update(0.1f, 2.1f), Is.EqualTo(0), "let go");
+            Assert.That(dial.Held, Is.False);
+            Assert.That(dial.Update(-0.9f, 2.2f), Is.EqualTo(-1), "the other way");
+            Assert.That(dial.Update(0.9f, 2.25f), Is.EqualTo(1), "flicked straight across");
+        }
     }
 }
