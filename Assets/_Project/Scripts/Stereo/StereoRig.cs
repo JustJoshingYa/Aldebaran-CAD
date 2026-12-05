@@ -29,11 +29,11 @@ namespace CardboardXR.Stereo
                  "option overrides it, as a percentage: 70 means 0.7.")]
         [SerializeField, Range(0.25f, 2f)] float m_RenderScale = 1f;
         [Tooltip("Anti-aliasing samples per eye texture: 1, 2, 4 or 8. The \"msaa\" launch option overrides it.")]
-        [SerializeField, Range(1, 8)] int m_Msaa = 2;
+        [SerializeField, Range(1, 8)] int m_Msaa = 1;
         [SerializeField] Color m_BackgroundColor = new(0.1f, 0.1f, 0.12f);
         [Tooltip("Android runs the display at the nearest refresh rate it supports, up to this. " +
                  "The \"fps\" launch option overrides it.")]
-        [SerializeField] int m_TargetFrameRate = 120;
+        [SerializeField] int m_TargetFrameRate = 90;
         [Tooltip("Keep the CPU at most one frame ahead of the GPU: lower latency, a little less throughput.")]
         [SerializeField] bool m_LowLatency = true;
         [Tooltip("Cardboard's alignment marker: a line up from the bottom center that lines up with the middle of the viewer.")]

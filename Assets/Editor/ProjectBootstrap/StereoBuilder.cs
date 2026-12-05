@@ -35,7 +35,7 @@ namespace ProjectBootstrap
     {
         const string ScenesFolder = "Assets/_Project/Scenes";
         const string GeneratedFolder = "Assets/_Project/Stereo/Generated";
-        const string CoreScene = ScenesFolder + "/Core.unity";
+        internal const string CoreScene = ScenesFolder + "/Core.unity";
         const string AndroidApk = "Builds/CardboardXR.apk";
         // Xcode projects are folders, and Xcode builds and signs them from there.
         const string XcodeProject = "Builds/iOS";

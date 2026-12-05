@@ -12,8 +12,8 @@ namespace CardboardXR.Demos
     // Core to what the demo needs (DemoRequirements) and leaving puts back what was on before, so the
     // lobby is as the user left it. Going straight from one demo to another goes straight from one's
     // needs to the next's, from what was on before the first: putting the lobby's 3DoF back in between
-    // turned AR off and on again, which restarted tracking. The "demo" launch option (an index into the catalog) starts in a
-    // demo instead of the lobby. Demos are picked in the app library (AppLibrary), from the lobby or
+    // turned AR off and on again, which restarted tracking. The app opens in the start demo (m_StartDemoId,
+    // Workshop in this build); the "demo" launch option (an index into the catalog) picks another, and -1 the lobby. Demos are picked in the app library (AppLibrary), from the lobby or
     // from another demo. Nothing is placed on surfaces in the lobby, and entering a demo starts it with
     // no objects placed. Lives in the Core scene.
     public class DemoManager : MonoBehaviour
@@ -22,6 +22,9 @@ namespace CardboardXR.Demos
         [SerializeField] CoreServices m_Core;
         [Tooltip("The view fades through black between scenes, rather than cutting.")]
         [SerializeField] ScreenFade m_Fade;
+        [Tooltip("The demo the app opens in, by Id, when no \"demo\" launch option is given. Empty, or " +
+                 "\"--ei demo -1\", opens the lobby instead.")]
+        [SerializeField] string m_StartDemoId = "workshop";
 
         string m_LoadedScene;
         DemoCatalog.Entry m_Current;
@@ -63,10 +66,12 @@ namespace CardboardXR.Demos
             }
             m_DefaultPrefab = m_Core.Placer.ObjectPrefab;
             m_Core.Placer.ObjectPrefab = null;
-            var index = LaunchOptions.GetInt("demo", -1);
+            var startIndex = string.IsNullOrEmpty(m_StartDemoId) ? -1 : m_Catalog.IndexOf(m_StartDemoId);
+            var index = LaunchOptions.GetInt("demo", startIndex);
             if (m_Catalog.TryGet(index, out var entry))
             {
-                Debug.Log($"[Demos] Starting in demo {index} ({entry.Id}), from the launch option");
+                Debug.Log($"[Demos] Starting in demo {index} ({entry.Id}), " +
+                          (index == startIndex ? "the start demo" : "from the launch option"));
                 yield return Switch(entry);
             }
             else

@@ -1,5 +1,11 @@
 # CardboardXR
 
+> **This fork:** the app holds one demo, **Workshop** (`Assets/_Project/Demos/Workshop`): build parts
+> on a real table with hand tracking and export an STL. The app opens straight into it
+> (`DemoManager.m_StartDemoId`); `--ei demo -1` opens the lobby. The original demos (Cube Sandbox,
+> 360 Video, Air Paint, Orb Rush, Portal) were removed; `ADDING_A_DEMO.md` still names them as
+> examples, and they're in the upstream repository's history.
+
 A Unity phone app for Google Cardboard-style viewers: split-screen stereo with lens distortion,
 plus what classic Cardboard never had — 6DoF head tracking from ARCore or ARKit, a camera
 passthrough view, detected surfaces with anchored objects, and hand tracking from the phone's rear

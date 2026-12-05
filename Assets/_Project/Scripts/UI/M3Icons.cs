@@ -53,6 +53,21 @@ namespace CardboardXR.UI
             ["front_hand"] = 0xe769,
             ["apps"] = 0xe5c3,
             ["bolt"] = 0xea0b,
+            // Workshop's tool ring.
+            ["redo"] = 0xe15a,
+            ["content_copy"] = 0xe14d,
+            ["grid_on"] = 0xe3ec,
+            ["file_download"] = 0xe2c4,
+            ["publish"] = 0xe255,
+            ["check_box_outline_blank"] = 0xe835,
+            ["radio_button_checked"] = 0xe837,
+            ["radio_button_unchecked"] = 0xe836,
+            ["change_history"] = 0xe86b,
+            ["timeline"] = 0xe922,
+            ["crop_square"] = 0xe3c6,
+            ["layers_clear"] = 0xe53c,
+            ["content_cut"] = 0xe14e,
+            ["place"] = 0xe55f,
         };
 
         // The icon's character, for a TMP text set in the icon font; empty for an unknown name.

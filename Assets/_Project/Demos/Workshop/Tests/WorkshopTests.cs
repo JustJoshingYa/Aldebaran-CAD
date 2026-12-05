@@ -1,0 +1,485 @@
+using NUnit.Framework;
+using UnityEngine;
+
+namespace CardboardXR.Demos.Workshop.Tests
+{
+    public class WorkshopTests
+    {
+        const float k_Tolerance = 1e-4f;
+
+        [SetUp]
+        public void UseFiveMillimetreGrid()
+        {
+            CadSnap.Enabled = true;
+            for (var i = 0; i < CadSnap.GridSteps.Length && !Mathf.Approximately(CadSnap.GridMm, 5f); i++)
+                CadSnap.CycleGrid();
+            Assume.That(CadSnap.GridMm, Is.EqualTo(5f));
+        }
+
+        [Test]
+        public void LengthsSnapToTheGrid()
+        {
+            Assert.That(CadSnap.Length(12.4f), Is.EqualTo(10f));
+            Assert.That(CadSnap.Length(12.6f), Is.EqualTo(15f));
+            Assert.That(CadSnap.Length(-7.6f), Is.EqualTo(-10f));
+        }
+
+        [Test]
+        public void SizesNeverSnapBelowOneGridStep()
+        {
+            Assert.That(CadSnap.Size(1f), Is.EqualTo(5f));
+            Assert.That(CadSnap.Size(-20f), Is.EqualTo(5f));
+        }
+
+        [Test]
+        public void AnglesSnapToFifteenDegreesAndWrap()
+        {
+            Assert.That(CadSnap.Angle(22f), Is.EqualTo(15f));
+            Assert.That(CadSnap.Angle(-15f), Is.EqualTo(345f));
+            Assert.That(CadSnap.Angle(361f), Is.EqualTo(0f));
+        }
+
+        [Test]
+        public void WithSnapOffLengthsKeepATenthOfAMillimetre()
+        {
+            CadSnap.Enabled = false;
+            try
+            {
+                Assert.That(CadSnap.Length(12.34f), Is.EqualTo(12.3f).Within(k_Tolerance));
+            }
+            finally
+            {
+                CadSnap.Enabled = true;
+            }
+        }
+
+        [Test]
+        public void DraggingMovesByTheHandsTravelSnappedAndKeepsHeight()
+        {
+            var target = WorkshopMath.DragTarget(new Vector3(10f, 20f, 0f), new Vector3(100f, 50f, 100f), new Vector3(123f, 90f, 88f));
+            Assert.That(target, Is.EqualTo(new Vector3(35f, 20f, -10f)));
+        }
+
+        [Test]
+        public void FirstPartGoesInTheMiddle()
+        {
+            Assert.That(WorkshopMath.FreeSpot(new Vector3[0]), Is.EqualTo(Vector3.zero));
+        }
+
+        [Test]
+        public void NextPartGoesClearOfTheOthers()
+        {
+            var spot = WorkshopMath.FreeSpot(new[] { Vector3.zero });
+            Assert.That(new Vector2(spot.x, spot.z).magnitude, Is.EqualTo(50f).Within(k_Tolerance));
+        }
+
+        [Test]
+        public void StlIsMillimetresWithZUp()
+        {
+            var p = CadStlExporter.ToStl(new Vector3(0.001f, 0.002f, 0.003f));
+            Assert.That(p.x, Is.EqualTo(1f).Within(k_Tolerance));
+            Assert.That(p.y, Is.EqualTo(3f).Within(k_Tolerance));
+            Assert.That(p.z, Is.EqualTo(2f).Within(k_Tolerance));
+        }
+
+        [Test]
+        public void AnUpwardFacingTriangleBecomesAnUpwardFacingFacet()
+        {
+            // Front-facing in Unity where cross(b - a, c - a) points: here, up (+Y).
+            var a = Vector3.zero;
+            var b = new Vector3(0f, 0f, 0.01f);
+            var c = new Vector3(0.01f, 0f, 0f);
+            Assume.That(Vector3.Cross(b - a, c - a).normalized, Is.EqualTo(Vector3.up));
+
+            Assert.That(CadStlExporter.TryFacet(a, b, c, out var facet), Is.True);
+            Assert.That(Vector3.Distance(facet.n, Vector3.forward), Is.LessThan(k_Tolerance), "STL up is +Z");
+            // STL facets are counter-clockwise seen from outside: the right-hand rule gives the normal.
+            var winding = Vector3.Cross(facet.b - facet.a, facet.c - facet.a).normalized;
+            Assert.That(Vector3.Distance(winding, facet.n), Is.LessThan(k_Tolerance));
+        }
+
+        [Test]
+        public void DegenerateTrianglesAreSkipped()
+        {
+            Assert.That(CadStlExporter.TryFacet(Vector3.zero, Vector3.right, Vector3.right * 2f, out _), Is.False);
+        }
+
+        [Test]
+        public void UnitMeshesSitOnTheBench()
+        {
+            foreach (PartShape shape in System.Enum.GetValues(typeof(PartShape)))
+            {
+                var bounds = CadMeshes.Get(shape).bounds;
+                Assert.That(bounds.min.y, Is.EqualTo(0f).Within(k_Tolerance), shape.ToString());
+                Assert.That(bounds.max.y, Is.EqualTo(1f).Within(k_Tolerance), shape.ToString());
+                Assert.That(bounds.size.x, Is.EqualTo(1f).Within(k_Tolerance), shape.ToString());
+            }
+        }
+
+        [Test]
+        public void UnitMeshesFaceOutward()
+        {
+            // Every triangle's front face points away from the shape's middle.
+            foreach (PartShape shape in System.Enum.GetValues(typeof(PartShape)))
+            {
+                var mesh = CadMeshes.Get(shape);
+                var centre = mesh.bounds.center;
+                var v = mesh.vertices;
+                var t = mesh.triangles;
+                for (var i = 0; i < t.Length; i += 3)
+                {
+                    var normal = Vector3.Cross(v[t[i + 1]] - v[t[i]], v[t[i + 2]] - v[t[i]]);
+                    var middle = (v[t[i]] + v[t[i + 1]] + v[t[i + 2]]) / 3f;
+                    Assert.That(Vector3.Dot(normal, middle - centre), Is.GreaterThanOrEqualTo(-1e-4f), $"{shape} triangle {i / 3}");
+                }
+            }
+        }
+
+        // ---------- sketches ----------
+
+        static SketchEntity Line(float ax, float az, float bx, float bz) =>
+            new(SketchKind.Line, new Vector2(ax, az), new Vector2(bx, bz));
+
+        [Test]
+        public void ARectangleAndACircleAreEachAProfile()
+        {
+            var sketch = new[]
+            {
+                new SketchEntity(SketchKind.Rectangle, new Vector2(0f, 0f), new Vector2(20f, 10f)),
+                new SketchEntity(SketchKind.Circle, new Vector2(50f, 0f), new Vector2(60f, 0f)),
+            };
+            var profiles = SketchMath.Profiles(sketch);
+            Assert.That(profiles.Count, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void LinesJoinedEndToEndMakeALoop()
+        {
+            // Drawn in any order and direction.
+            var sketch = new[] { Line(0, 0, 40, 0), Line(0, 30, 0, 0), Line(40, 30, 40, 0), Line(40, 30, 0, 30) };
+            var profiles = SketchMath.Profiles(sketch);
+            Assert.That(profiles.Count, Is.EqualTo(1));
+            Assert.That(profiles[0].Kind, Is.EqualTo(SketchKind.Line));
+            Assert.That(profiles[0].Entities.Count, Is.EqualTo(4));
+            Assert.That(SketchMath.SignedArea(profiles[0].Points), Is.EqualTo(1200f).Within(k_Tolerance), "counter-clockwise");
+        }
+
+        [Test]
+        public void OpenOrBranchingLinesAreNotAProfile()
+        {
+            var open = new[] { Line(0, 0, 40, 0), Line(40, 0, 40, 30), Line(40, 30, 0, 30) };
+            Assert.That(SketchMath.Profiles(open), Is.Empty);
+            var branched = new[] { Line(0, 0, 40, 0), Line(40, 0, 0, 30), Line(0, 30, 0, 0), Line(0, 0, -20, 0) };
+            Assert.That(SketchMath.Profiles(branched), Is.Empty);
+        }
+
+        [Test]
+        public void StraightRunsOfLinesBecomeOneSide()
+        {
+            // The bottom side drawn as two lines: still a four-cornered loop.
+            var sketch = new[] { Line(0, 0, 20, 0), Line(20, 0, 40, 0), Line(40, 0, 40, 30), Line(40, 30, 0, 30), Line(0, 30, 0, 0) };
+            var profiles = SketchMath.Profiles(sketch);
+            Assert.That(profiles.Count, Is.EqualTo(1));
+            Assert.That(profiles[0].Points.Count, Is.EqualTo(4));
+        }
+
+        [Test]
+        public void SketchPointsSnapToEndsBeforeTheGrid()
+        {
+            var sketch = new[] { Line(0, 0, 12, 7) };
+            var p = SketchMath.Snap(new Vector2(14f, 9f), sketch, 6f, out var onPoint);
+            Assert.That(onPoint, Is.True);
+            Assert.That(p, Is.EqualTo(new Vector2(12f, 7f)));
+            p = SketchMath.Snap(new Vector2(31f, 44f), sketch, 6f, out onPoint);
+            Assert.That(onPoint, Is.False);
+            Assert.That(p, Is.EqualTo(new Vector2(30f, 45f)));
+        }
+
+        [Test]
+        public void AnLShapeTriangulatesToItsArea()
+        {
+            var l = new[] { new Vector2(0, 0), new Vector2(30, 0), new Vector2(30, 10), new Vector2(10, 10), new Vector2(10, 30), new Vector2(0, 30) };
+            var triangles = SketchMath.Triangulate(l);
+            Assert.That(triangles.Count, Is.EqualTo((l.Length - 2) * 3));
+            var area = 0f;
+            for (var i = 0; i < triangles.Count; i += 3)
+            {
+                var tri = new[] { l[triangles[i]], l[triangles[i + 1]], l[triangles[i + 2]] };
+                var a = SketchMath.SignedArea(tri);
+                Assert.That(a, Is.GreaterThan(0f), "every triangle counter-clockwise");
+                area += a;
+            }
+            Assert.That(area, Is.EqualTo(500f).Within(k_Tolerance));
+        }
+
+        [Test]
+        public void ExtrudingARectangleMakesABoxOnThePlane()
+        {
+            var profile = SketchMath.Profiles(new[] { new SketchEntity(SketchKind.Rectangle, new Vector2(30f, 10f), new Vector2(-10f, -10f)) })[0];
+            var part = SketchMath.ToPart(profile, 20f, 10f);
+            Assert.That(part.shape, Is.EqualTo(PartShape.Box));
+            Assert.That(part.positionMm, Is.EqualTo(new Vector3(10f, 20f, 0f)));
+            Assert.That(part.sizeMm, Is.EqualTo(new Vector3(40f, 10f, 20f)));
+        }
+
+        [Test]
+        public void ExtrudingALoopKeepsItsOutlineInAUnitSquare()
+        {
+            var sketch = new[] { Line(0, 0, 40, 0), Line(40, 0, 0, 30), Line(0, 30, 0, 0) };
+            var part = SketchMath.ToPart(SketchMath.Profiles(sketch)[0], 0f, 15f);
+            Assert.That(part.shape, Is.EqualTo(PartShape.Extrusion));
+            Assert.That(part.positionMm, Is.EqualTo(new Vector3(20f, 0f, 15f)));
+            Assert.That(part.sizeMm, Is.EqualTo(new Vector3(40f, 15f, 30f)));
+            foreach (var p in part.profile)
+            {
+                Assert.That(Mathf.Abs(p.x), Is.LessThanOrEqualTo(0.5f + k_Tolerance));
+                Assert.That(Mathf.Abs(p.y), Is.LessThanOrEqualTo(0.5f + k_Tolerance));
+            }
+        }
+
+        [Test]
+        public void ExtrusionMeshesSitOnTheBenchAndFaceOutward()
+        {
+            // A hexagon, clockwise, to check it's turned round.
+            var outline = new Vector2[6];
+            for (var i = 0; i < 6; i++)
+                outline[i] = new Vector2(Mathf.Cos(-i * Mathf.PI / 3f), Mathf.Sin(-i * Mathf.PI / 3f)) * 0.5f;
+            var mesh = CadMeshes.Extrusion(outline);
+            try
+            {
+                Assert.That(mesh.bounds.min.y, Is.EqualTo(0f).Within(k_Tolerance));
+                Assert.That(mesh.bounds.max.y, Is.EqualTo(1f).Within(k_Tolerance));
+                var centre = mesh.bounds.center;
+                var v = mesh.vertices;
+                var t = mesh.triangles;
+                Assert.That(t.Length / 3, Is.EqualTo(4 * 2 + 6 * 2), "two caps of four, six sides of two");
+                for (var i = 0; i < t.Length; i += 3)
+                {
+                    var normal = Vector3.Cross(v[t[i + 1]] - v[t[i]], v[t[i + 2]] - v[t[i]]);
+                    var middle = (v[t[i]] + v[t[i + 1]] + v[t[i + 2]]) / 3f;
+                    Assert.That(Vector3.Dot(normal, middle - centre), Is.GreaterThan(0f), $"triangle {i / 3}");
+                }
+            }
+            finally
+            {
+                Object.DestroyImmediate(mesh);
+            }
+        }
+
+        [Test]
+        public void SketchesGoOnLevelTopsOnly()
+        {
+            var box = new PartData { shape = PartShape.Box };
+            Assert.That(WorkshopMath.HasLevelTop(box), Is.True);
+            box.rotationDeg = new Vector3(0f, 45f, 0f);
+            Assert.That(WorkshopMath.HasLevelTop(box), Is.True, "turning keeps the top level");
+            box.rotationDeg = new Vector3(15f, 0f, 0f);
+            Assert.That(WorkshopMath.HasLevelTop(box), Is.False);
+            Assert.That(WorkshopMath.HasLevelTop(new PartData { shape = PartShape.Sphere }), Is.False);
+        }
+
+        // ---------- the tool ring ----------
+
+        [Test]
+        public void TheRingCentresItsGroupsLeftToRight()
+        {
+            var yaws = ToolRing.Layout(new[] { 0.2f, 0.4f, 0.2f }, 0.05f, 1f, out var arc);
+            Assert.That(yaws[1], Is.EqualTo(0f).Within(k_Tolerance));
+            Assert.That(yaws[0], Is.EqualTo(-yaws[2]).Within(k_Tolerance));
+            Assert.That(yaws[0], Is.LessThan(0f), "first on the left");
+            Assert.That(arc, Is.EqualTo(0.9f * Mathf.Rad2Deg).Within(1e-3f));
+            Assert.That(yaws[2], Is.EqualTo((0.45f - 0.1f) * Mathf.Rad2Deg).Within(1e-3f));
+        }
+
+        // ---------- cuts ----------
+
+        static float MeshVolume(Mesh mesh) => Csg.Volume(mesh.vertices, mesh.triangles);
+
+        [Test]
+        public void CuttingAHoleThroughABoxTakesAwayItsVolume()
+        {
+            var box = new PartData { shape = PartShape.Box, positionMm = new Vector3(5f, 0f, 0f), sizeMm = new Vector3(40f, 10f, 40f) };
+            // A 10 mm hole from below the bench to above the box, through its middle.
+            var tool = new PartData { shape = PartShape.Cylinder, positionMm = new Vector3(5f, -1f, 0f), sizeMm = new Vector3(10f, 12f, 10f) };
+            var cut = CutMath.WithCut(box, tool);
+            Assert.That(cut.cuts.Length, Is.EqualTo(1));
+
+            var mesh = CadMeshes.Build(cut);
+            try
+            {
+                // In unit space the box is 1; the hole is a 48-sided prism of the part's height.
+                const int sides = 48;
+                var holeMm3 = sides / 2f * 5f * 5f * Mathf.Sin(2f * Mathf.PI / sides) * 10f;
+                var expected = 1f - holeMm3 / (40f * 10f * 40f);
+                Assert.That(MeshVolume(mesh), Is.EqualTo(expected).Within(1e-3f));
+                Assert.That(mesh.bounds.size.x, Is.EqualTo(1f).Within(k_Tolerance), "the outside is untouched");
+            }
+            finally
+            {
+                Object.DestroyImmediate(mesh);
+            }
+        }
+
+        [Test]
+        public void APocketFromTheTopGoesOnlyAsDeepAsTheCut()
+        {
+            var box = new PartData { shape = PartShape.Box, sizeMm = new Vector3(40f, 20f, 40f) };
+            // 20 x 20 from 10 mm up to above the top: a pocket 10 mm deep.
+            var tool = new PartData { shape = PartShape.Box, positionMm = new Vector3(0f, 10f, 0f), sizeMm = new Vector3(20f, 11f, 20f) };
+            var mesh = CadMeshes.Build(CutMath.WithCut(box, tool));
+            try
+            {
+                Assert.That(MeshVolume(mesh), Is.EqualTo(1f - 20f * 20f * 10f / (40f * 20f * 40f)).Within(1e-4f));
+            }
+            finally
+            {
+                Object.DestroyImmediate(mesh);
+            }
+        }
+
+        [Test]
+        public void CutsMoveWithThePart()
+        {
+            var box = new PartData { shape = PartShape.Box, sizeMm = new Vector3(40f, 10f, 40f) };
+            var tool = new PartData { shape = PartShape.Box, positionMm = new Vector3(0f, -1f, 0f), sizeMm = new Vector3(10f, 12f, 10f) };
+            var cut = CutMath.WithCut(box, tool);
+            var moved = cut;
+            moved.positionMm = new Vector3(100f, 0f, 50f);
+            moved.rotationDeg = new Vector3(0f, 90f, 0f);
+            // The cut is kept in the part's own space, so moving the part changes nothing in it.
+            Assert.That(moved.cuts[0].Matrix, Is.EqualTo(cut.cuts[0].Matrix));
+            var hole = CadUnits.PartToMm(moved) * moved.cuts[0].Matrix;
+            Assert.That(Vector3.Distance(hole.MultiplyPoint3x4(Vector3.zero), new Vector3(100f, -1f, 50f)), Is.LessThan(1e-3f));
+        }
+
+        [Test]
+        public void CutsSurviveSavingAndUndo()
+        {
+            var box = new PartData { shape = PartShape.Box, sizeMm = new Vector3(40f, 10f, 40f) };
+            var tool = new PartData { shape = PartShape.Cylinder, positionMm = new Vector3(3f, -1f, 7f), sizeMm = new Vector3(10f, 12f, 10f) };
+            var cut = CutMath.WithCut(box, tool);
+            var back = JsonUtility.FromJson<PartData>(JsonUtility.ToJson(cut));
+            Assert.That(back.cuts.Length, Is.EqualTo(1));
+            Assert.That(back.cuts[0].SameAs(cut.cuts[0]), Is.True);
+        }
+
+        [Test]
+        public void ToolsBesideAPartDontReachIt()
+        {
+            var box = new PartData { shape = PartShape.Box, sizeMm = new Vector3(40f, 10f, 40f) };
+            var beside = new PartData { shape = PartShape.Box, positionMm = new Vector3(40f, -1f, 0f), sizeMm = new Vector3(10f, 12f, 10f) };
+            var over = new PartData { shape = PartShape.Box, positionMm = new Vector3(15f, -1f, 0f), sizeMm = new Vector3(10f, 12f, 10f) };
+            Assert.That(CutMath.BoundsMm(box).Intersects(CutMath.BoundsMm(beside)), Is.False);
+            Assert.That(CutMath.BoundsMm(box).Intersects(CutMath.BoundsMm(over)), Is.True);
+        }
+
+        // ---------- the hand pointer ----------
+
+        [Test]
+        public void TheHandsRayPointsFromTheShoulderThroughThePalm()
+        {
+            var side = 1f;
+            // Head at 1.6 m looking ahead (+Z); right hand out in front, low.
+            var ray = PointerMath.ArmRay(new Vector3(0f, 1.6f, 0f), Vector3.forward, new Vector3(0.2f, 1.2f, 0.4f), ref side);
+            Assert.That(side, Is.EqualTo(1f));
+            Assert.That(ray.origin, Is.EqualTo(new Vector3(0.2f, 1.2f, 0.4f)));
+            var shoulder = new Vector3(0.17f, 1.43f, 0f);
+            var expected = (new Vector3(0.2f, 1.2f, 0.4f) - shoulder).normalized;
+            Assert.That(Vector3.Distance(ray.direction, expected), Is.LessThan(1e-4f));
+            Assert.That(ray.direction.y, Is.LessThan(0f), "a hand below the shoulder points down at the table");
+        }
+
+        [Test]
+        public void TheShoulderFollowsTheHandsSideButNotNearTheMiddle()
+        {
+            var side = 1f;
+            PointerMath.ArmRay(Vector3.up, Vector3.forward, new Vector3(-0.2f, 0.7f, 0.4f), ref side);
+            Assert.That(side, Is.EqualTo(-1f), "a left hand uses the left shoulder");
+            PointerMath.ArmRay(Vector3.up, Vector3.forward, new Vector3(0.02f, 0.7f, 0.4f), ref side);
+            Assert.That(side, Is.EqualTo(-1f), "near the middle, it keeps the side it was on");
+        }
+
+        [Test]
+        public void RaysMeetTheSketchPlaneOnlyInFrontAndInReach()
+        {
+            var down = new Vector3(0f, -1f, 1f).normalized;
+            Assert.That(WorkshopMath.RayToPlane(new Vector3(0f, 0.5f, 0f), down, 0f, 3f, out var d), Is.True);
+            Assert.That(d, Is.EqualTo(0.5f * Mathf.Sqrt(2f)).Within(k_Tolerance));
+            Assert.That(WorkshopMath.RayToPlane(new Vector3(0f, 0.5f, 0f), -down, 0f, 3f, out _), Is.False, "behind");
+            Assert.That(WorkshopMath.RayToPlane(new Vector3(0f, 0.5f, 0f), Vector3.forward, 0f, 3f, out _), Is.False, "level");
+            Assert.That(WorkshopMath.RayToPlane(new Vector3(0f, 5f, 0f), down, 0f, 3f, out _), Is.False, "too far");
+        }
+
+        // ---------- sketch planes ----------
+
+        static readonly PartData s_Block = new() { shape = PartShape.Box, positionMm = new Vector3(0f, 0f, 0f), sizeMm = new Vector3(40f, 20f, 30f) };
+
+        [Test]
+        public void ASketchOnAPartsTopFacesUpWithItsOriginSnappedFromTheMiddle()
+        {
+            var plane = WorkshopMath.FacePlane(s_Block, new Vector3(12f, 20f, -6f), Vector3.up);
+            Assert.That(Vector3.Distance(plane.Normal, Vector3.up), Is.LessThan(1e-4f));
+            Assert.That(Vector3.Distance(plane.originMm, new Vector3(10f, 20f, -5f)), Is.LessThan(1e-3f));
+            Assert.That(plane.IsBench, Is.False);
+            Assert.That(WorkshopMath.FaceName(s_Block, Vector3.up), Is.EqualTo("top"));
+        }
+
+        [Test]
+        public void ASketchOnASideStandsUpright()
+        {
+            // The +X side: sketch y runs up the face.
+            var plane = WorkshopMath.FacePlane(s_Block, new Vector3(20f, 9f, 2f), Vector3.right);
+            Assert.That(Vector3.Distance(plane.Normal, Vector3.right), Is.LessThan(1e-4f));
+            Assert.That(Vector3.Distance(plane.ToBench(new Vector2(0f, 1f)) - plane.originMm, Vector3.up), Is.LessThan(1e-4f));
+            Assert.That(Vector3.Distance(plane.originMm, new Vector3(20f, 10f, 0f)), Is.LessThan(1e-3f), "from the face's middle, (20, 10, 0)");
+            Assert.That(WorkshopMath.FaceName(s_Block, Vector3.right), Is.EqualTo("side"));
+        }
+
+        [Test]
+        public void ExtrudingFromASideGrowsOutOfIt()
+        {
+            var plane = WorkshopMath.FacePlane(s_Block, new Vector3(20f, 10f, 0f), Vector3.right);
+            var profile = SketchMath.Profiles(new[] { new SketchEntity(SketchKind.Rectangle, new Vector2(-5f, -5f), new Vector2(5f, 5f)) })[0];
+            var part = plane.ToBench(SketchMath.ToPart(profile, 0f, 10f));
+            var bounds = CutMath.BoundsMm(part);
+            Assert.That(bounds.min.x, Is.EqualTo(20f).Within(1e-3f));
+            Assert.That(bounds.max.x, Is.EqualTo(30f).Within(1e-3f));
+            Assert.That(bounds.center.y, Is.EqualTo(10f).Within(1e-3f));
+        }
+
+        [Test]
+        public void CutsGoIntoAFaceAndUpFromTheBench()
+        {
+            var parts = new[] { s_Block };
+            var side = WorkshopMath.FacePlane(s_Block, new Vector3(20f, 10f, 0f), Vector3.right);
+            var (bottom, top) = CutMath.Depth(side, parts);
+            Assert.That(bottom, Is.EqualTo(-41f).Within(1e-3f), "through the 40 mm block and a millimetre more");
+            Assert.That(top, Is.EqualTo(1f));
+            (bottom, top) = CutMath.Depth(SketchPlane.Bench, parts);
+            Assert.That(bottom, Is.EqualTo(-1f));
+            Assert.That(top, Is.EqualTo(21f).Within(1e-3f));
+        }
+
+        [Test]
+        public void TheBenchPlaneIsTheBenchWhereverItsOrigin()
+        {
+            var plane = SketchPlane.Bench;
+            plane.originMm = new Vector3(35f, 0f, -10f);
+            Assert.That(plane.IsBench, Is.True);
+            Assert.That(default(SketchPlane).Rotation, Is.EqualTo(Quaternion.identity), "an old save's empty rotation");
+        }
+
+        [Test]
+        public void TheRaySnapsToTheNearestButtonAndHoldsOnAtTheEdge()
+        {
+            var ray = new Ray(Vector3.zero, Vector3.forward);
+            // Middles 2 and 4 degrees off, one meter away.
+            Vector3 At(float degrees) => Quaternion.Euler(0f, degrees, 0f) * Vector3.forward;
+            var centres = new[] { At(4f), At(-2f) };
+            Assert.That(PointerMath.StickTo(ray, centres, -1, 3.5f, 5f), Is.EqualTo(1), "the nearer, within reach");
+            Assert.That(PointerMath.StickTo(ray, new[] { At(4f) }, -1, 3.5f, 5f), Is.EqualTo(-1), "too far to snap to");
+            Assert.That(PointerMath.StickTo(ray, new[] { At(4f) }, 0, 3.5f, 5f), Is.EqualTo(0), "but already on it, it holds");
+            Assert.That(PointerMath.StickTo(ray, new[] { At(6f) }, 0, 3.5f, 5f), Is.EqualTo(-1), "until well off it");
+        }
+    }
+}

@@ -303,7 +303,7 @@ namespace CardboardXR.Hands
             m_AxesVariant = LaunchOptions.GetInt("handAxes", 0);
             // The models are the largest part of the app's heat, so their rate is a launch option:
             // "handHz 10" runs the landmarker at most ten times a second, 0 on every image.
-            var handHz = LaunchOptions.GetInt("handHz", 0);
+            var handHz = LaunchOptions.GetInt("handHz", 13);
             if (handHz > 0)
                 m_TrackInterval = 1f / handHz;
             m_CameraManager.frameReceived += OnCameraFrame;
