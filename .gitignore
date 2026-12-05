@@ -52,6 +52,9 @@ mono_crash.*
 *.unitypackage.meta
 *.app
 crashlytics-build.properties
+# Unity's web build output, and the Burst code it generates for it
+/WebBuild/
+/Data/
 
 # Addressables build output
 /[Aa]ssets/[Aa]ddressable[Aa]ssets[Dd]ata/*/*.bin*
