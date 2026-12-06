@@ -1,6 +1,6 @@
 %YAML 1.1
 %TAG !u! tag:unity3d.com,2011:
---- !u!1 &8040288610344154010
+--- !u!1 &4881888833153299619
 GameObject:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
@@ -8,14 +8,14 @@ GameObject:
   m_PrefabAsset: {fileID: 0}
   serializedVersion: 6
   m_Component:
-  - component: {fileID: 7082492391466485941}
-  - component: {fileID: 7216615014678813795}
-  - component: {fileID: 7844398197443299927}
-  - component: {fileID: 3687402743259813376}
-  - component: {fileID: 1490290491589768126}
-  - component: {fileID: 3670012371958939077}
-  - component: {fileID: 2824445898599756175}
-  - component: {fileID: 5726037319736912932}
+  - component: {fileID: 7792206926457234385}
+  - component: {fileID: 1689330762148373057}
+  - component: {fileID: 5079403689878852939}
+  - component: {fileID: 7262605663126650861}
+  - component: {fileID: 964906962950383343}
+  - component: {fileID: 1494367431948796462}
+  - component: {fileID: 2611956863346495643}
+  - component: {fileID: 5499623857116824724}
   m_Layer: 30
   m_Name: Boundary Plane
   m_TagString: Untagged
@@ -23,13 +23,13 @@ GameObject:
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
   m_IsActive: 1
---- !u!4 &7082492391466485941
+--- !u!4 &7792206926457234385
 Transform:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 8040288610344154010}
+  m_GameObject: {fileID: 4881888833153299619}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
   m_LocalPosition: {x: 0, y: 0, z: 0}
@@ -38,13 +38,13 @@ Transform:
   m_Children: []
   m_Father: {fileID: 0}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
---- !u!114 &7216615014678813795
+--- !u!114 &1689330762148373057
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 8040288610344154010}
+  m_GameObject: {fileID: 4881888833153299619}
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 5f66da7470dce8f4d821d71dd2b1d4ac, type: 3}
@@ -52,21 +52,21 @@ MonoBehaviour:
   m_EditorClassIdentifier: Unity.XR.ARFoundation::UnityEngine.XR.ARFoundation.ARPlane
   m_DestroyOnRemoval: 1
   m_VertexChangedThreshold: 0.01
---- !u!33 &7844398197443299927
+--- !u!33 &5079403689878852939
 MeshFilter:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 8040288610344154010}
+  m_GameObject: {fileID: 4881888833153299619}
   m_Mesh: {fileID: 0}
---- !u!23 &3687402743259813376
+--- !u!23 &7262605663126650861
 MeshRenderer:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 8040288610344154010}
+  m_GameObject: {fileID: 4881888833153299619}
   m_Enabled: 1
   m_CastShadows: 0
   m_ReceiveShadows: 0
@@ -110,26 +110,26 @@ MeshRenderer:
   m_SortingOrder: 0
   m_MaskInteraction: 0
   m_AdditionalVertexStreams: {fileID: 0}
---- !u!114 &1490290491589768126
+--- !u!114 &964906962950383343
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 8040288610344154010}
+  m_GameObject: {fileID: 4881888833153299619}
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 7cdc16622b450490d8bdde8f3104675d, type: 3}
   m_Name: 
   m_EditorClassIdentifier: CardboardXR.Stereo::CardboardXR.Stereo.SurfaceMesh
   m_Feather: 0.15
---- !u!65 &3670012371958939077
+--- !u!65 &1494367431948796462
 BoxCollider:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 8040288610344154010}
+  m_GameObject: {fileID: 4881888833153299619}
   m_Material: {fileID: 0}
   m_IncludeLayers:
     serializedVersion: 2
@@ -144,26 +144,26 @@ BoxCollider:
   serializedVersion: 3
   m_Size: {x: 1, y: 1, z: 1}
   m_Center: {x: 0, y: 0, z: 0}
---- !u!114 &2824445898599756175
+--- !u!114 &2611956863346495643
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 8040288610344154010}
+  m_GameObject: {fileID: 4881888833153299619}
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 5c4c7dad3acd449eaa451d7883607fbd, type: 3}
   m_Name: 
   m_EditorClassIdentifier: CardboardXR.Stereo::CardboardXR.Stereo.PlaneCollider
   m_MinArea: 0.2
---- !u!114 &5726037319736912932
+--- !u!114 &5499623857116824724
 MonoBehaviour:
   m_ObjectHideFlags: 0
   m_CorrespondingSourceObject: {fileID: 0}
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
-  m_GameObject: {fileID: 8040288610344154010}
+  m_GameObject: {fileID: 4881888833153299619}
   m_Enabled: 1
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: b3588dfbea90e4efd8b16ce17dd06431, type: 3}

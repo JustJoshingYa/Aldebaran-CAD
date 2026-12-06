@@ -21,7 +21,7 @@ namespace ProjectBootstrap
             Description = "Build simple parts on your table to the millimetre, then export them as an STL file for 3D printing.",
             Tagline = "Build parts to the millimetre, export for 3D printing",
             Icon = "view_in_ar",
-            Tint = new Color(0.25f, 0.45f, 0.85f),
+            Tint = new Color(0.25f, 0.45f, 0.85f), // They dont like this? ***TODO***
             Requirements = new DemoRequirements { SixDof = Need.On, Passthrough = Need.On, Hands = Need.On, ScanSurfaces = true },
         };
 

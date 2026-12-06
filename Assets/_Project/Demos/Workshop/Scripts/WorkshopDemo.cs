@@ -3020,8 +3020,8 @@ namespace CardboardXR.Demos.Workshop
                     new ToolRing.Tool("shell", "border_outer", "Shell", StartShell),
                     new ToolRing.Tool("pushpull", "aspect_ratio", "Push/pull", () => SetFaceTool(FaceTool.PushPull)),
                     new ToolRing.Tool("hole", "adjust", "Hole", () => SetFaceTool(FaceTool.Hole)),
-                    new ToolRing.Tool("place", "move_down", "Place on", () => SetFaceTool(FaceTool.Place)),
-                    new ToolRing.Tool("drop", "vertical_align_bottom", "Drop", DropSelected),
+                    new ToolRing.Tool("place at point", "move_down", "Place on", () => SetFaceTool(FaceTool.Place)),
+                    new ToolRing.Tool("drop to surface", "vertical_align_bottom", "Drop", DropSelected),
                 },
                 new[]
                 {
@@ -3114,11 +3114,11 @@ namespace CardboardXR.Demos.Workshop
             float Angle() => CadSnap.AngleStep;
             var fields = new[]
             {
-                new Field { Label = "W", Get = d => d.sizeMm.x, Set = (d, v) => { d.sizeMm.x = v; return d; }, Snap = CadSnap.Size, Step = Grid },
+                new Field { Label = "Width", Get = d => d.sizeMm.x, Set = (d, v) => { d.sizeMm.x = v; return d; }, Snap = CadSnap.Size, Step = Grid },
                 new Field { Label = "X", Get = d => d.positionMm.x, Set = (d, v) => { d.positionMm.x = v; return d; }, Snap = CadSnap.Length, Step = Grid },
-                new Field { Label = "D", Get = d => d.sizeMm.z, Set = (d, v) => { d.sizeMm.z = v; return d; }, Snap = CadSnap.Size, Step = Grid },
+                new Field { Label = "Depth", Get = d => d.sizeMm.z, Set = (d, v) => { d.sizeMm.z = v; return d; }, Snap = CadSnap.Size, Step = Grid },
                 new Field { Label = "Y", Get = d => d.positionMm.y, Set = (d, v) => { d.positionMm.y = Mathf.Max(0f, v); return d; }, Snap = CadSnap.Length, Step = Grid },
-                new Field { Label = "H", Get = d => d.sizeMm.y, Set = (d, v) => { d.sizeMm.y = v; return d; }, Snap = CadSnap.Size, Step = Grid },
+                new Field { Label = "Height", Get = d => d.sizeMm.y, Set = (d, v) => { d.sizeMm.y = v; return d; }, Snap = CadSnap.Size, Step = Grid },
                 new Field { Label = "Z", Get = d => d.positionMm.z, Set = (d, v) => { d.positionMm.z = v; return d; }, Snap = CadSnap.Length, Step = Grid },
                 new Field { Label = "Turn", Get = d => d.rotationDeg.y, Set = (d, v) => { d.rotationDeg.y = v; return d; }, Snap = CadSnap.Angle, Step = Angle },
                 new Field { Label = "Tilt", Get = d => d.rotationDeg.x, Set = (d, v) => { d.rotationDeg.x = v; return d; }, Snap = CadSnap.Angle, Step = Angle },
