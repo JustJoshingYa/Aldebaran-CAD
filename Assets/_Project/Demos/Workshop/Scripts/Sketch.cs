@@ -140,13 +140,14 @@ namespace CardboardXR.Demos.Workshop
         // The outline's corners, counter-clockwise in (x, z), for Kind == Line or Polygon.
         public List<Vector2> Points = new();
         public SketchEntity Shape;
+        // Areas cut out of this one, each counter-clockwise.
+        public List<SketchProfile> Holes = new();
     }
 
     // The sketch's rules as pure functions, for the EditMode tests.
     public static class SketchMath
     {
         // Line ends this close (in mm) are the same point.
-        const float k_SamePoint = 0.05f;
 
         // Where a pointer at rawMm draws: an existing end, corner or centre within reachMm, else the grid.
         public static Vector2 Snap(Vector2 rawMm, IReadOnlyList<SketchEntity> entities, float reachMm, out bool onPoint)
@@ -228,85 +229,9 @@ namespace CardboardXR.Demos.Workshop
             return points;
         }
 
-        // Every closed region: each rectangle and circle, and each set of lines forming one simple loop
-        // (every end shared by exactly two lines). Lines that branch or stay open are left out.
-        public static List<SketchProfile> Profiles(IReadOnlyList<SketchEntity> entities)
-        {
-            var profiles = new List<SketchProfile>();
-            var lines = new List<int>();
-            for (var i = 0; i < entities.Count; i++)
-            {
-                var e = entities[i];
-                if (e.IsDegenerate)
-                    continue;
-                if (e.kind == SketchKind.Line)
-                    lines.Add(i);
-                else if (e.kind == SketchKind.Polygon)
-                    profiles.Add(new SketchProfile { Kind = e.kind, Entities = { i }, Shape = e, Points = e.Corners() });
-                else
-                    profiles.Add(new SketchProfile { Kind = e.kind, Entities = { i }, Shape = e });
-            }
-
-            // Lines meeting at each point.
-            var ends = new Dictionary<Vector2Int, List<int>>();
-            Vector2Int Key(Vector2 p) => new(Mathf.RoundToInt(p.x / k_SamePoint), Mathf.RoundToInt(p.y / k_SamePoint));
-            foreach (var i in lines)
-            {
-                foreach (var p in new[] { entities[i].a, entities[i].b })
-                {
-                    var key = Key(p);
-                    if (!ends.TryGetValue(key, out var list))
-                        ends[key] = list = new List<int>();
-                    list.Add(i);
-                }
-            }
-
-            var used = new HashSet<int>();
-            foreach (var start in lines)
-            {
-                if (used.Contains(start))
-                    continue;
-                // Walk from the line's B end until back at its A end.
-                var loop = new List<int> { start };
-                var points = new List<Vector2> { entities[start].a };
-                var closed = false;
-                var current = start;
-                var at = entities[start].b;
-                var seen = new HashSet<int> { start };
-                while (true)
-                {
-                    var key = Key(at);
-                    if (!ends.TryGetValue(key, out var meeting) || meeting.Count != 2)
-                        break;
-                    var next = meeting[0] == current ? meeting[1] : meeting[0];
-                    if (next == start)
-                    {
-                        closed = Key(at) == Key(entities[start].a);
-                        break;
-                    }
-                    if (!seen.Add(next))
-                        break;
-                    points.Add(at);
-                    loop.Add(next);
-                    var e = entities[next];
-                    at = Key(e.a) == key ? e.b : e.a;
-                    current = next;
-                }
-                // The start line's A end must be shared by exactly two lines too.
-                if (!closed || loop.Count < 3 || !ends.TryGetValue(Key(entities[start].a), out var startEnds) || startEnds.Count != 2)
-                    continue;
-
-                RemoveCollinear(points);
-                if (points.Count < 3 || Mathf.Abs(SignedArea(points)) < 1f)
-                    continue;
-                if (SignedArea(points) < 0f)
-                    points.Reverse();
-                foreach (var i in loop)
-                    used.Add(i);
-                profiles.Add(new SketchProfile { Kind = SketchKind.Line, Entities = loop, Points = points });
-            }
-            return profiles;
-        }
+        // Every enclosed area, from all lines together.
+        public static List<SketchProfile> Profiles(IReadOnlyList<SketchEntity> entities) =>
+            SketchRegions.Build(entities).Faces;
 
         // The closed region a point is in (the smallest, where one lies inside another), as an index
         // into profiles, or -1.
@@ -316,36 +241,46 @@ namespace CardboardXR.Demos.Workshop
             var bestArea = float.MaxValue;
             for (var i = 0; i < profiles.Count; i++)
             {
-                var profile = profiles[i];
-                float area;
-                bool inside;
-                switch (profile.Kind)
-                {
-                    case SketchKind.Rectangle:
-                    {
-                        var e = profile.Shape;
-                        var min = Vector2.Min(e.a, e.b);
-                        var max = Vector2.Max(e.a, e.b);
-                        inside = pointMm.x >= min.x && pointMm.x <= max.x && pointMm.y >= min.y && pointMm.y <= max.y;
-                        area = (max.x - min.x) * (max.y - min.y);
-                        break;
-                    }
-                    case SketchKind.Circle:
-                        inside = Vector2.Distance(pointMm, profile.Shape.a) <= profile.Shape.Radius;
-                        area = Mathf.PI * profile.Shape.Radius * profile.Shape.Radius;
-                        break;
-                    default:
-                        inside = InPolygon(pointMm, profile.Points);
-                        area = Mathf.Abs(SignedArea(profile.Points));
-                        break;
-                }
-                if (inside && area < bestArea)
+                if (!InProfile(profiles[i], pointMm))
+                    continue;
+                var area = Mathf.Abs(SignedArea(profiles[i].Points));
+                if (area < bestArea)
                 {
                     best = i;
                     bestArea = area;
                 }
             }
             return best;
+        }
+
+        // Inside the outline and not in a hole.
+        public static bool InProfile(SketchProfile profile, Vector2 pointMm)
+        {
+            bool inside;
+            switch (profile.Kind)
+            {
+                case SketchKind.Rectangle:
+                {
+                    var min = Vector2.Min(profile.Shape.a, profile.Shape.b);
+                    var max = Vector2.Max(profile.Shape.a, profile.Shape.b);
+                    inside = pointMm.x >= min.x && pointMm.x <= max.x && pointMm.y >= min.y && pointMm.y <= max.y;
+                    break;
+                }
+                case SketchKind.Circle:
+                    inside = Vector2.Distance(pointMm, profile.Shape.a) <= profile.Shape.Radius;
+                    break;
+                default:
+                    inside = InPolygon(pointMm, profile.Points);
+                    break;
+            }
+            if (!inside)
+                return false;
+            foreach (var hole in profile.Holes)
+            {
+                if (InProfile(hole, pointMm))
+                    return false;
+            }
+            return true;
         }
 
         // Even-odd: whether a point is inside a closed polygon.
@@ -363,6 +298,120 @@ namespace CardboardXR.Demos.Workshop
         }
 
         // A profile's outline, closed, in sketch mm.
+        // Outline then each hole, all closed.
+        public static List<List<Vector2>> ProfileLoops(SketchProfile profile)
+        {
+            var loops = new List<List<Vector2>> { ProfileOutline(profile) };
+            foreach (var hole in profile.Holes)
+                loops.Add(ProfileOutline(hole));
+            return loops;
+        }
+
+        // One outline with slits to each hole, for filling.
+        public static List<Vector2> Bridge(SketchProfile profile)
+        {
+            var poly = new List<Vector2>(OpenOutline(profile));
+            if (SignedArea(poly) < 0f)
+                poly.Reverse();
+            var holes = new List<List<Vector2>>();
+            foreach (var hole in profile.Holes)
+            {
+                var points = new List<Vector2>(OpenOutline(hole));
+                if (SignedArea(points) > 0f)
+                    points.Reverse();
+                holes.Add(points);
+            }
+            holes.Sort((p, q) => MaxX(q).CompareTo(MaxX(p)));
+            for (var k = 0; k < holes.Count; k++)
+            {
+                var hole = holes[k];
+                var m = 0;
+                for (var i = 1; i < hole.Count; i++)
+                {
+                    if (hole[i].x > hole[m].x)
+                        m = i;
+                }
+                var from = hole[m];
+                var best = -1;
+                var bestDistance = float.MaxValue;
+                var fallback = 0;
+                var fallbackDistance = float.MaxValue;
+                for (var i = 0; i < poly.Count; i++)
+                {
+                    var d = (poly[i] - from).sqrMagnitude;
+                    if (d < fallbackDistance)
+                    {
+                        fallback = i;
+                        fallbackDistance = d;
+                    }
+                    if (d < bestDistance && Visible(from, poly[i], poly, holes, k))
+                    {
+                        best = i;
+                        bestDistance = d;
+                    }
+                }
+                if (best < 0)
+                    best = fallback;
+                var joined = new List<Vector2>(poly.Count + hole.Count + 2);
+                for (var i = 0; i <= best; i++)
+                    joined.Add(poly[i]);
+                for (var i = 0; i <= hole.Count; i++)
+                    joined.Add(hole[(m + i) % hole.Count]);
+                for (var i = best; i < poly.Count; i++)
+                    joined.Add(poly[i]);
+                poly = joined;
+            }
+            return poly;
+        }
+
+        static List<Vector2> OpenOutline(SketchProfile profile)
+        {
+            var points = ProfileOutline(profile);
+            if (points.Count > 1 && (points[0] - points[points.Count - 1]).sqrMagnitude < 1e-6f)
+                points.RemoveAt(points.Count - 1);
+            return points;
+        }
+
+        static float MaxX(List<Vector2> points)
+        {
+            var max = float.MinValue;
+            foreach (var p in points)
+                max = Mathf.Max(max, p.x);
+            return max;
+        }
+
+        static bool Visible(Vector2 a, Vector2 b, List<Vector2> poly, List<List<Vector2>> holes, int from)
+        {
+            if (Crosses(a, b, poly))
+                return false;
+            for (var k = from; k < holes.Count; k++)
+            {
+                if (Crosses(a, b, holes[k]))
+                    return false;
+            }
+            return true;
+        }
+
+        static bool Crosses(Vector2 a, Vector2 b, List<Vector2> loop)
+        {
+            for (var i = 0; i < loop.Count; i++)
+            {
+                var c = loop[i];
+                var d = loop[(i + 1) % loop.Count];
+                if (Same(c, a) || Same(c, b) || Same(d, a) || Same(d, b))
+                    continue;
+                var d1 = Cross(b - a, c - a);
+                var d2 = Cross(b - a, d - a);
+                var d3 = Cross(d - c, a - c);
+                var d4 = Cross(d - c, b - c);
+                if (d1 * d2 < 0f && d3 * d4 < 0f)
+                    return true;
+            }
+            return false;
+        }
+
+        static bool Same(Vector2 p, Vector2 q) => (p - q).sqrMagnitude < 1e-8f;
+
         public static List<Vector2> ProfileOutline(SketchProfile profile)
         {
             if (profile.Kind is SketchKind.Rectangle or SketchKind.Circle)
@@ -462,7 +511,9 @@ namespace CardboardXR.Demos.Workshop
                     var empty = true;
                     foreach (var j in remaining)
                     {
-                        if (j != ia && j != ib && j != ic && InTriangle(points[j], a, b, c))
+                        // Bridged holes repeat corners: those don't block.
+                        var pj = points[j];
+                        if (j != ia && j != ib && j != ic && !Same(pj, a) && !Same(pj, b) && !Same(pj, c) && InTriangle(pj, a, b, c))
                         {
                             empty = false;
                             break;

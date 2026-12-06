@@ -159,41 +159,23 @@ namespace CardboardXR.Demos.Workshop
             EndChange();
         }
 
-        /// <summary>
-        /// Turns the closed regions of the sketch (every one, or those whose indices in
-        /// SketchMath.Profiles are in only) into parts extrudedMm tall, standing on the sketch plane,
-        /// and takes those entities out of the sketch. One undo step. Returns the parts made.
-        /// </summary>
+        // Picked areas (all when null) become parts; touching ones merge.
         public List<CadPart> Extrude(float extrudedMm, ICollection<int> only = null)
         {
             var made = new List<CadPart>();
-            var profiles = SketchMath.Profiles(m_Sketch);
-            if (profiles.Count == 0)
+            var regions = SketchRegions.Build(m_Sketch);
+            if (regions.Faces.Count == 0)
                 return made;
+            var picked = only ?? regions.AllFaces();
             BeginChange();
-            var consumed = new HashSet<int>();
-            for (var i = 0; i < profiles.Count; i++)
-            {
-                if (only == null || only.Contains(i))
-                    consumed.UnionWith(profiles[i].Entities);
-            }
-            foreach (var data in PlanExtrude(extrudedMm, only))
+            foreach (var data in PlanExtrude(regions, extrudedMm, picked))
                 made.Add(AddPart(data));
-            for (var i = m_Sketch.Count - 1; i >= 0; i--)
-            {
-                if (consumed.Contains(i))
-                    m_Sketch.RemoveAt(i);
-            }
+            RemoveSketchEntities(regions.UsedUp(picked));
             EndChange();
             return made;
         }
 
-        /// <summary>
-        /// Cuts every closed region of the sketch out of the parts it passes through, as one undo step,
-        /// and takes those entities out of the sketch. Sketched on a part's face, the cut goes into it,
-        /// through everything behind; sketched on the bench, it goes up through everything. Returns how many
-        /// parts were cut: none leaves the document as it was.
-        /// </summary>
+        // Cuts picked areas from parts; returns how many parts changed.
         public int Cut(float? depthMm = null, ICollection<int> only = null)
         {
             var cut = PlanCut(depthMm, out var consumed, only);
@@ -203,57 +185,67 @@ namespace CardboardXR.Demos.Workshop
             BeginChange();
             foreach (var pair in cut)
                 pair.Key.SetData(pair.Value);
+            RemoveSketchEntities(consumed);
+            EndChange();
+            return cut.Count;
+        }
+
+        void RemoveSketchEntities(HashSet<int> consumed)
+        {
             for (var i = m_Sketch.Count - 1; i >= 0; i--)
             {
                 if (consumed.Contains(i))
                     m_Sketch.RemoveAt(i);
             }
-            EndChange();
-            return cut.Count;
         }
 
-        /// <summary>The parts Extrude would make, extrudedMm tall, placed on the bench: for a preview.</summary>
+        // Preview of Extrude's parts, on the bench.
         public List<PartData> PlanExtrude(float extrudedMm, ICollection<int> only = null)
         {
+            var regions = SketchRegions.Build(m_Sketch);
+            return PlanExtrude(regions, extrudedMm, only ?? regions.AllFaces());
+        }
+
+        List<PartData> PlanExtrude(SketchRegions regions, float extrudedMm, ICollection<int> picked)
+        {
             var parts = new List<PartData>();
-            var profiles = SketchMath.Profiles(m_Sketch);
-            for (var i = 0; i < profiles.Count; i++)
+            foreach (var profile in regions.Union(picked))
             {
-                if (only == null || only.Contains(i))
-                    parts.Add(m_SketchPlane.ToBench(SketchMath.ToPart(profiles[i], 0f, extrudedMm)));
+                var data = m_SketchPlane.ToBench(SketchMath.ToPart(profile, 0f, extrudedMm));
+                // Holes go through, a little past each end.
+                foreach (var hole in profile.Holes)
+                    data = CutMath.WithCut(data, m_SketchPlane.ToBench(SketchMath.ToPart(hole, -1f, extrudedMm + 2f)));
+                parts.Add(data);
             }
             return parts;
         }
 
-        /// <summary>
-        /// What Cut would make of each part it touches, without changing anything: for a preview. Cuts
-        /// depthMm into the face (up from the bench), or all the way through when null. consumed: the
-        /// sketch entities that cut something.
-        /// </summary>
+        // Preview of Cut; consumed: sketch entities used up.
         public Dictionary<CadPart, PartData> PlanCut(float? depthMm, out HashSet<int> consumed, ICollection<int> only = null)
         {
             var cut = new Dictionary<CadPart, PartData>();
             consumed = new HashSet<int>();
-            var profiles = SketchMath.Profiles(m_Sketch);
-            if (profiles.Count == 0)
+            var regions = SketchRegions.Build(m_Sketch);
+            if (regions.Faces.Count == 0)
                 return cut;
+            var picked = only ?? regions.AllFaces();
             var (bottom, top) = CutMath.Depth(m_SketchPlane, m_Parts, depthMm);
-            for (var index = 0; index < profiles.Count; index++)
+            foreach (var profile in regions.Union(picked))
             {
-                if (only != null && !only.Contains(index))
-                    continue;
-                var profile = profiles[index];
-                var tool = m_SketchPlane.ToBench(SketchMath.ToPart(profile, bottom, top - bottom));
+                // Holes stay: cut with one outline slit to them.
+                var shape = profile.Holes.Count == 0 ? profile
+                    : new SketchProfile { Kind = SketchKind.Line, Points = SketchMath.Bridge(profile) };
+                var tool = m_SketchPlane.ToBench(SketchMath.ToPart(shape, bottom, top - bottom));
                 var toolBounds = CutMath.BoundsMm(tool);
                 foreach (var part in m_Parts)
                 {
                     var data = cut.TryGetValue(part, out var pending) ? pending : part.Data;
-                    if (!CutMath.BoundsMm(data).Intersects(toolBounds))
-                        continue;
-                    cut[part] = CutMath.WithCut(data, tool);
-                    consumed.UnionWith(profile.Entities);
+                    if (CutMath.BoundsMm(data).Intersects(toolBounds))
+                        cut[part] = CutMath.WithCut(data, tool);
                 }
             }
+            if (cut.Count > 0)
+                consumed = regions.UsedUp(picked);
             return cut;
         }
 

@@ -80,6 +80,7 @@ namespace CardboardXR.UI
             ["extension"] = 0xe87b,
             ["add"] = 0xe145,
             ["arrow_back"] = 0xe5c4,
+            ["arrow_forward"] = 0xe5c8,
             ["extension_off"] = 0xe4f5,
             ["save"] = 0xe161,
             ["folder_open"] = 0xe2c7,

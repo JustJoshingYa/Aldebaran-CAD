@@ -109,6 +109,7 @@ namespace CardboardXR.Demos.Workshop
         const string k_PartBar = "Part";
         const string k_SketchBar = "Sketch";
         const string k_DepthBar = "Depth";
+        const string k_PickBar = "Pick";
         const string k_ShellBar = "Shell";
         const string k_HoleBar = "Hole";
         const string k_PluginBar = "Plugins";
@@ -154,6 +155,8 @@ namespace CardboardXR.Demos.Workshop
         // the cut parts' data before the preview cut them (Cut); the depth follows a drag along the
         // sketch's normal through m_DepthAnchorMm, or the dial.
         bool m_DepthStage;
+        // Picking areas and faces; Next moves on to the depth.
+        bool m_Picking;
         bool m_DepthCut;
         bool m_ThroughAll;
         float m_DepthMm;
@@ -1003,10 +1006,16 @@ namespace CardboardXR.Demos.Workshop
             var profiles = SketchMath.Profiles(m_Document.Sketch);
             if (profiles.Count == 0)
             {
-                // No sketch to use: in the part studio, pick a face instead.
-                if (m_Mode == Mode.Part && m_Document.Parts.Count > 0)
+                // Cut needs a sketched shape; Extrude can use a face.
+                if (cut && m_Mode == Mode.Part && m_Document.Parts.Count > 0)
                 {
-                    SetFaceTool(cut ? FaceTool.Hole : FaceTool.ExtrudeFace);
+                    EnterSketch();
+                    Show("Cut needs a shape: point at a part's face to sketch on, draw it, then tap Cut.", 6f);
+                    return;
+                }
+                if (!cut && m_Mode == Mode.Part && m_Document.Parts.Count > 0)
+                {
+                    SetFaceTool(FaceTool.ExtrudeFace);
                     return;
                 }
                 Show("Draw a closed shape first: a rectangle, a circle, a polygon, or lines that join up into a loop.");
@@ -1044,10 +1053,39 @@ namespace CardboardXR.Demos.Workshop
             m_HoverProfile = -1;
             m_HoverStageFace = false;
             m_DepthStage = true;
+            m_Picking = true;
             m_DepthCut = cut;
             m_ThroughAll = cut;
             m_DepthMm = cut ? m_LastCutMm : m_LastExtrudeMm;
+            m_Ring.Show(k_PickBar);
+            m_Dirty = true;
+        }
+
+        void NextStage()
+        {
+            if (!m_DepthStage || !m_Picking)
+                return;
+            if (PickCount == 0)
+            {
+                Show($"Pick at least one {(m_DepthCut ? "area" : "area or face")} first: point at it and {m_Input.SelectVerb}.", 3f);
+                return;
+            }
+            m_Picking = false;
+            m_HoverProfile = -1;
+            m_HoverStageFace = false;
             m_Ring.Show(k_DepthBar);
+            UpdateDepthPreview();
+            m_Dirty = true;
+        }
+
+        void BackToPicks()
+        {
+            if (!m_DepthStage || m_Picking)
+                return;
+            m_Picking = true;
+            m_DepthDragging = false;
+            m_Ring.Show(k_PickBar);
+            UpdateDepthPreview();
             m_Dirty = true;
         }
 
@@ -1160,43 +1198,54 @@ namespace CardboardXR.Demos.Workshop
             var picked = new Color(0.3f, 1f, 0.5f);
             var hover = new Color(0.3f, 0.85f, 1f);
             var plane = m_Document.SketchPlane;
-            List<Vector3> ProfileLoop(int index)
+            void Area(int index, Color line, Color fill, float width)
             {
-                var loop = new List<Vector3>();
-                foreach (var p in SketchMath.ProfileOutline(m_StageProfiles[index]))
-                    loop.Add(plane.ToBench(p, 0.6f));
-                return loop;
+                var profile = m_StageProfiles[index];
+                foreach (var outline in SketchMath.ProfileLoops(profile))
+                {
+                    var loop = new List<Vector3>();
+                    foreach (var p in outline)
+                        loop.Add(plane.ToBench(p, 0.6f));
+                    m_Faces.AddLoop(loop, line, width);
+                }
+                var fillOutline = profile.Holes.Count == 0 ? SketchMath.ProfileOutline(profile) : SketchMath.Bridge(profile);
+                m_Faces.AddFill(fillOutline, p => plane.ToBench(p, 0.4f), fill);
             }
-            void Fill(int index, Color color) =>
-                m_Faces.AddFill(SketchMath.ProfileOutline(m_StageProfiles[index]), p => plane.ToBench(p, 0.4f), color);
+            var pickedFill = new Color(0.06f, 0.22f, 0.1f);
+            var hoverFill = new Color(0.08f, 0.24f, 0.3f);
             foreach (var index in m_DepthProfiles)
             {
-                if (index >= m_StageProfiles.Count)
-                    continue;
-                m_Faces.AddLoop(ProfileLoop(index), picked, 2.5f);
-                Fill(index, new Color(0.06f, 0.22f, 0.1f));
+                if (index < m_StageProfiles.Count)
+                    Area(index, picked, pickedFill, 2.5f);
             }
             foreach (var (part, face) in m_DepthFaces)
             {
-                if (part != null)
-                    m_Faces.Add(part.Data, face, picked, 2.5f);
+                if (part == null)
+                    continue;
+                m_Faces.Add(part.Data, face, picked, 2.5f);
+                m_Faces.AddFillLoop(FaceMath.Outline(part.Data, face), pickedFill);
             }
             DrawDepthArrow();
-            if (m_HoverProfile >= 0)
+            if (!m_Picking)
+                return;
+            if (m_HoverProfile >= 0 && m_HoverProfile < m_StageProfiles.Count)
             {
-                m_Faces.AddLoop(ProfileLoop(m_HoverProfile), hover);
-                Fill(m_HoverProfile, new Color(0.08f, 0.24f, 0.3f));
+                Area(m_HoverProfile, hover, hoverFill, 1.5f);
             }
             else if (m_HoverStageFace)
-                m_Faces.Add(m_HoverStagePart.Data, m_HoverStageFaceKind,
-                    FaceMath.CanExtrude(m_HoverStagePart.Data, m_HoverStageFaceKind) ? hover : new Color(1f, 0.35f, 0.3f));
+            {
+                var ok = FaceMath.CanExtrude(m_HoverStagePart.Data, m_HoverStageFaceKind);
+                m_Faces.Add(m_HoverStagePart.Data, m_HoverStageFaceKind, ok ? hover : new Color(1f, 0.35f, 0.3f));
+                if (ok)
+                    m_Faces.AddFillLoop(FaceMath.Outline(m_HoverStagePart.Data, m_HoverStageFaceKind), hoverFill);
+            }
         }
 
         // An arrow from the picks' middle as far as they go (into the face for a cut), with the depth
         // on it, facing the user.
         void DrawDepthArrow()
         {
-            var show = PickCount > 0;
+            var show = PickCount > 0 && !m_Picking;
             if (m_DepthText.gameObject.activeSelf != show)
                 m_DepthText.gameObject.SetActive(show);
             if (!show)
@@ -1225,6 +1274,11 @@ namespace CardboardXR.Demos.Workshop
         {
             if (!m_DepthStage)
                 return;
+            if (m_Picking)
+            {
+                NextStage();
+                return;
+            }
             if (PickCount == 0)
             {
                 Show($"Pick at least one {(m_DepthCut ? "shape" : "shape or face")} first: point at it and {m_Input.SelectVerb}.", 3f);
@@ -1293,6 +1347,7 @@ namespace CardboardXR.Demos.Workshop
         void EndDepth()
         {
             m_DepthStage = false;
+            m_Picking = false;
             m_DepthDragging = false;
             m_DepthText.gameObject.SetActive(false);
             m_HoverProfile = -1;
@@ -1314,7 +1369,7 @@ namespace CardboardXR.Demos.Workshop
             if (!m_DepthCut)
             {
                 var plan = new List<PartData>();
-                foreach (var data in m_Document.PlanExtrude(m_DepthMm, m_DepthProfiles))
+                foreach (var data in m_Picking ? new List<PartData>() : m_Document.PlanExtrude(m_DepthMm, m_DepthProfiles))
                 {
                     var preview = data;
                     preview.colorIndex = 1;
@@ -1322,7 +1377,7 @@ namespace CardboardXR.Demos.Workshop
                 }
                 foreach (var (part, face) in m_DepthFaces)
                 {
-                    if (part != null)
+                    if (part != null && !m_Picking)
                         plan.Add(FaceMath.ExtrudeFace(part.Data, face, m_DepthMm));
                 }
                 for (var i = 0; i < plan.Count; i++)
@@ -1344,7 +1399,7 @@ namespace CardboardXR.Demos.Workshop
                 }
                 return;
             }
-            if (m_DepthProfiles.Count == 0)
+            if (m_DepthProfiles.Count == 0 || m_Picking)
                 return;
             foreach (var pair in m_Document.PlanCut(m_ThroughAll ? null : m_DepthMm, out _, m_DepthProfiles))
             {
@@ -1398,12 +1453,20 @@ namespace CardboardXR.Demos.Workshop
         // depth; let go without dragging on one picked before, it drops it.
         bool BeginDepthDrag()
         {
-            m_PressProfile = m_HoverProfile;
-            m_PressHasFace = m_HoverStageFace;
-            m_PressPart = m_HoverStagePart;
-            m_PressFace = m_HoverStageFaceKind;
-            // Pressing on a shape not picked picks it at once, so a press and pull picks and sizes it.
-            m_PressPicked = !PressIsPicked() && PickPress();
+            if (m_Picking)
+            {
+                m_PressProfile = m_HoverProfile;
+                m_PressHasFace = m_HoverStageFace;
+                m_PressPart = m_HoverStagePart;
+                m_PressFace = m_HoverStageFaceKind;
+                if (PressIsPicked())
+                    DropPress();
+                else
+                    PickPress();
+                return true;
+            }
+            // After Next a press anywhere drags the depth.
+            m_PressPicked = true;
             m_DepthDragging = true;
             m_DepthMoved = false;
             m_DepthHasGrab = DepthAlong(out m_DepthGrabAlong);
@@ -1835,7 +1898,7 @@ namespace CardboardXR.Demos.Workshop
                     out m_SurfacePart, out m_SurfaceMm, out m_SurfaceNormal);
             }
 
-            if (m_DepthStage && !m_DepthDragging)
+            if (m_DepthStage && m_Picking && !m_DepthDragging)
                 UpdateStageHover();
 
             m_Faces.Begin();
@@ -1910,8 +1973,15 @@ namespace CardboardXR.Demos.Workshop
             {
                 if (m_Input.WasPressed(WorkshopButton.Confirm))
                     CommitDepth();
-                else if (m_Input.WasPressed(WorkshopButton.Cancel) || m_Input.WasPressed(WorkshopButton.Undo))
+                else if (m_Input.WasPressed(WorkshopButton.Cancel))
                     CancelDepth();
+                else if (m_Input.WasPressed(WorkshopButton.Undo))
+                {
+                    if (m_Picking)
+                        CancelDepth();
+                    else
+                        BackToPicks();
+                }
                 return;
             }
             if (m_ShellStage)
@@ -1968,7 +2038,7 @@ namespace CardboardXR.Demos.Workshop
             var across = m_DialX.Update(dial.x, now);
             if (m_DepthStage)
             {
-                if (up != 0)
+                if (up != 0 && !m_Picking)
                     StepDepth(Math.Sign(up));
                 return;
             }
@@ -2240,12 +2310,14 @@ namespace CardboardXR.Demos.Workshop
                 return FaceToolHint(verb);
             if (m_DepthStage)
             {
-                var what = m_DepthCut ? "shapes" : "shapes or faces";
-                if (PickCount == 0)
-                    return $"Point inside a {(m_DepthCut ? "shape" : "shape (or at a part's face)")} and {verb} to pick it. " +
-                           "Hold and pull to set the depth too.";
-                return $"{DepthLabel()}, {PickCount} picked. {Capital(verb)} more {what} to add them (a picked one again drops it). " +
-                       "Hold and drag up or down, or use the stick, for the depth. Done to make it.";
+                if (m_Picking)
+                {
+                    var what = m_DepthCut ? "area" : "area of the sketch (or a part's face)";
+                    if (PickCount == 0)
+                        return $"Point inside an {what} and {verb} to pick it.";
+                    return $"{PickCount} picked. {Capital(verb)} more to add them, or a picked one to drop it. Next when ready.";
+                }
+                return $"{DepthLabel()}. Hold and drag, or use the stick, for the depth. Done to make it; Back to change the picks.";
             }
             if (m_Mode == Mode.Sketch)
             {
@@ -2678,9 +2750,17 @@ namespace CardboardXR.Demos.Workshop
                 settings,
                 new[] { new ToolRing.Tool("done", "check", "Done", ExitSketch) });
 
+            m_Ring.AddBar(k_PickBar,
+                new[]
+                {
+                    new ToolRing.Tool("pickcancel", "close", "Cancel", CancelDepth),
+                    new ToolRing.Tool("picknext", "arrow_forward", "Next", NextStage),
+                });
+
             m_Ring.AddBar(k_DepthBar,
                 new[]
                 {
+                    new ToolRing.Tool("depthback", "arrow_back", "Back", BackToPicks),
                     new ToolRing.Tool("depthcancel", "close", "Cancel", CancelDepth),
                     new ToolRing.Tool("through", "height", "Through all", ThroughAll),
                     new ToolRing.Tool("depthdone", "check", "Done", CommitDepth),
@@ -2810,13 +2890,14 @@ namespace CardboardXR.Demos.Workshop
             m_Ring.SetLabel("polygon", SketchEntity.PolygonName(m_PolygonSides));
             m_Ring.SetInteractable("through", m_DepthCut);
             m_Ring.SetInteractable("depthdone", PickCount > 0);
+            m_Ring.SetInteractable("picknext", PickCount > 0);
             m_Ring.SetSelected("through", m_DepthCut && m_ThroughAll);
             m_Ring.SetLabel("grid", $"{CadUnits.Mm(CadSnap.GridMm)} mm");
             m_Ring.SetLabel("snap", CadSnap.Enabled ? "Snap on" : "Snap off");
             m_Ring.SetSelected("snap", CadSnap.Enabled);
 
             if (m_DepthStage)
-                m_SelectedText.text = $"{DepthLabel()} · {PickCount} picked";
+                m_SelectedText.text = m_Picking ? $"{(m_DepthCut ? "Cut" : "Extrude")}: {PickCount} picked" : $"{DepthLabel()} · {PickCount} picked";
             else if (m_ShellStage)
                 m_SelectedText.text = ShellLabel();
             else if (m_FaceTool == FaceTool.Hole)

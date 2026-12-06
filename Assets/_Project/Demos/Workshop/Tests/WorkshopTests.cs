@@ -166,12 +166,14 @@ namespace CardboardXR.Demos.Workshop.Tests
         }
 
         [Test]
-        public void OpenOrBranchingLinesAreNotAProfile()
+        public void OpenLinesAreNotAProfileButALoopWithATailIs()
         {
             var open = new[] { Line(0, 0, 40, 0), Line(40, 0, 40, 30), Line(40, 30, 0, 30) };
             Assert.That(SketchMath.Profiles(open), Is.Empty);
             var branched = new[] { Line(0, 0, 40, 0), Line(40, 0, 0, 30), Line(0, 30, 0, 0), Line(0, 0, -20, 0) };
-            Assert.That(SketchMath.Profiles(branched), Is.Empty);
+            var profiles = SketchMath.Profiles(branched);
+            Assert.That(profiles.Count, Is.EqualTo(1), "the triangle; the tail bounds nothing");
+            Assert.That(profiles[0].Points.Count, Is.EqualTo(3));
         }
 
         [Test]
@@ -783,6 +785,7 @@ namespace CardboardXR.Demos.Workshop.Tests
             Assert.That(profiles.Count, Is.EqualTo(3));
             Assert.That(SketchMath.ProfileAt(profiles, new Vector2(2f, 2f)), Is.EqualTo(1), "the circle inside the rectangle");
             Assert.That(SketchMath.ProfileAt(profiles, new Vector2(30f, 30f)), Is.EqualTo(0), "the rectangle, outside the circle");
+            Assert.That(profiles[0].Holes.Count, Is.EqualTo(1), "the circle is a hole in the rectangle's area");
             Assert.That(SketchMath.ProfileAt(profiles, new Vector2(103f, 2f)), Is.EqualTo(2), "the hexagon");
             Assert.That(SketchMath.ProfileAt(profiles, new Vector2(200f, 0f)), Is.EqualTo(-1), "nothing there");
 
@@ -877,6 +880,91 @@ namespace CardboardXR.Demos.Workshop.Tests
             for (var i = 0; i < triangles.Count; i += 3)
                 area += SketchMath.SignedArea(new[] { outline[triangles[i]], outline[triangles[i + 1]], outline[triangles[i + 2]] });
             Assert.That(area, Is.EqualTo(300f).Within(1e-3f), "fills the L exactly, all counter-clockwise");
+        }
+
+        static SketchEntity Circle(float r) => new(SketchKind.Circle, Vector2.zero, new Vector2(r, 0f));
+
+        [Test]
+        public void ConcentricCirclesMakeARingAndADisk()
+        {
+            var profiles = SketchMath.Profiles(new[] { Circle(5f), Circle(10f) });
+            Assert.That(profiles.Count, Is.EqualTo(2));
+            var ring = profiles[SketchMath.ProfileAt(profiles, new Vector2(7f, 0f))];
+            var disk = profiles[SketchMath.ProfileAt(profiles, new Vector2(2f, 0f))];
+            Assert.That(ring, Is.Not.SameAs(disk));
+            Assert.That(ring.Kind, Is.EqualTo(SketchKind.Circle));
+            Assert.That(ring.Holes.Count, Is.EqualTo(1), "the inner circle is cut out");
+            Assert.That(disk.Holes, Is.Empty);
+            Assert.That(SketchMath.ToPart(ring, 0f, 10f).shape, Is.EqualTo(PartShape.Cylinder), "still a true cylinder outside");
+        }
+
+        [Test]
+        public void PickingTouchingAreasMergesThem()
+        {
+            var regions = SketchRegions.Build(new[] { Circle(5f), Circle(10f) });
+            var ring = SketchMath.ProfileAt(regions.Faces, new Vector2(7f, 0f));
+            var disk = SketchMath.ProfileAt(regions.Faces, new Vector2(2f, 0f));
+            var pipe = regions.Union(new[] { ring });
+            Assert.That(pipe.Count, Is.EqualTo(1));
+            Assert.That(pipe[0].Holes.Count, Is.EqualTo(1), "a pipe");
+            var solid = regions.Union(new[] { ring, disk });
+            Assert.That(solid.Count, Is.EqualTo(1));
+            Assert.That(solid[0].Holes, Is.Empty, "ring and disk together are one solid");
+            Assert.That(solid[0].Kind, Is.EqualTo(SketchKind.Circle));
+        }
+
+        [Test]
+        public void ExtrudingAnAreaLeavesLinesOtherAreasNeed()
+        {
+            var regions = SketchRegions.Build(new[] { Circle(5f), Circle(10f) });
+            var ring = SketchMath.ProfileAt(regions.Faces, new Vector2(7f, 0f));
+            Assert.That(regions.UsedUp(new[] { ring }), Is.EquivalentTo(new[] { 1 }), "the inner circle still bounds the disk");
+        }
+
+        [Test]
+        public void LinesClosingOnAShapesSideMakeAnArea()
+        {
+            var sketch = new[]
+            {
+                new SketchEntity(SketchKind.Rectangle, new Vector2(0f, 0f), new Vector2(10f, 10f)),
+                Line(10, 0, 20, 0), Line(20, 0, 20, 10), Line(20, 10, 10, 10),
+            };
+            var regions = SketchRegions.Build(sketch);
+            Assert.That(regions.Faces.Count, Is.EqualTo(2));
+            var right = SketchMath.ProfileAt(regions.Faces, new Vector2(15f, 5f));
+            Assert.That(right, Is.Not.EqualTo(-1));
+            Assert.That(Mathf.Abs(SketchMath.SignedArea(regions.Faces[right].Points)), Is.EqualTo(100f).Within(k_Tolerance));
+            Assert.That(regions.UsedUp(new[] { right }), Is.EquivalentTo(new[] { 1, 2, 3 }), "the rectangle stays");
+            var both = regions.Union(new[] { 0, 1 });
+            Assert.That(both.Count, Is.EqualTo(1));
+            Assert.That(Mathf.Abs(SketchMath.SignedArea(both[0].Points)), Is.EqualTo(200f).Within(k_Tolerance));
+        }
+
+        [Test]
+        public void CrossingShapesSplitIntoAreas()
+        {
+            var profiles = SketchMath.Profiles(new[]
+            {
+                new SketchEntity(SketchKind.Rectangle, new Vector2(0f, 0f), new Vector2(20f, 20f)),
+                new SketchEntity(SketchKind.Rectangle, new Vector2(10f, 10f), new Vector2(30f, 30f)),
+            });
+            Assert.That(profiles.Count, Is.EqualTo(3));
+            var overlap = profiles[SketchMath.ProfileAt(profiles, new Vector2(15f, 15f))];
+            Assert.That(Mathf.Abs(SketchMath.SignedArea(overlap.Points)), Is.EqualTo(100f).Within(k_Tolerance));
+        }
+
+        [Test]
+        public void ABridgedHoleFillsJustTheRing()
+        {
+            var square = new SketchEntity(SketchKind.Rectangle, new Vector2(-10f, -10f), new Vector2(10f, 10f));
+            var hole = new SketchEntity(SketchKind.Rectangle, new Vector2(-5f, -5f), new Vector2(5f, 5f));
+            var frame = SketchMath.Profiles(new[] { square, hole }).Find(p => p.Holes.Count == 1);
+            var bridged = SketchMath.Bridge(frame);
+            var triangles = SketchMath.Triangulate(bridged);
+            var area = 0f;
+            for (var i = 0; i < triangles.Count; i += 3)
+                area += SketchMath.SignedArea(new[] { bridged[triangles[i]], bridged[triangles[i + 1]], bridged[triangles[i + 2]] });
+            Assert.That(area, Is.EqualTo(300f).Within(1e-2f));
         }
     }
 }

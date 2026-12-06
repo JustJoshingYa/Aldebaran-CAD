@@ -377,6 +377,25 @@ namespace CardboardXR.Demos.Workshop
             m_FillsUsed = 0;
         }
 
+        // A flat convex loop in bench mm, filled as a fan.
+        public void AddFillLoop(IReadOnlyList<Vector3> pointsMm, Color color)
+        {
+            if (pointsMm.Count < 3)
+                return;
+            var normal = Vector3.zero;
+            for (var i = 0; i < pointsMm.Count; i++)
+                normal += Vector3.Cross(pointsMm[i], pointsMm[(i + 1) % pointsMm.Count]);
+            if (normal.sqrMagnitude < 1e-8f)
+                return;
+            var rotation = Quaternion.Inverse(Quaternion.LookRotation(normal.normalized));
+            var flat = new List<Vector2>(pointsMm.Count);
+            foreach (var p in pointsMm)
+                flat.Add(rotation * p);
+            var depth = (rotation * pointsMm[0]).z;
+            var back = Quaternion.Inverse(rotation);
+            AddFill(flat, p => back * new Vector3(p.x, p.y, depth), color);
+        }
+
         // A filled outline; additive, so dim colours look see-through.
         public void AddFill(IReadOnlyList<Vector2> outline, Func<Vector2, Vector3> toBenchMm, Color color)
         {
