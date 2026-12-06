@@ -30,6 +30,7 @@ namespace CardboardXR.Quest
         IEnumerator Start()
         {
             Application.targetFrameRate = -1; // the headset paces frames
+            SetUpPassthrough();
             // Passthrough is the room; the Workshop's virtual floor would cover it.
             VirtualEnvironment.SetAllHidden(true);
             RequestScenePermission();
@@ -66,6 +67,28 @@ namespace CardboardXR.Quest
         {
             if (m_Demo != null)
                 m_Demo.End();
+        }
+
+        // Passthrough shows wherever the app leaves its image clear: the camera clears to transparent
+        // black and renders without HDR (whose buffer has no alpha, so passthrough would be black),
+        // and Meta's camera feature turns passthrough on while the camera's ARCameraManager is enabled.
+        // Set here as well as in the scene, so a Quest.unity built before this still works.
+        void SetUpPassthrough()
+        {
+            var camera = m_Origin != null ? m_Origin.Camera : Camera.main;
+            if (camera == null)
+            {
+                Debug.LogError("[Quest] No camera for passthrough");
+                return;
+            }
+            camera.clearFlags = CameraClearFlags.SolidColor;
+            camera.backgroundColor = Color.clear;
+            camera.allowHDR = false;
+            var cameraManager = camera.GetComponent<ARCameraManager>();
+            if (cameraManager == null)
+                cameraManager = camera.gameObject.AddComponent<ARCameraManager>();
+            cameraManager.enabled = true;
+            Debug.Log("[Quest] Passthrough on");
         }
 
         // Planes start once the user allows the app to read their room.

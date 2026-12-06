@@ -49,6 +49,9 @@ namespace CardboardXR.Demos.Workshop
         public override string PointerName =>
             m_Pointer.Active ? "hand" : Gamepad.current != null ? "gamepad" : m_MouseRay ? "mouse" : "gaze";
 
+        public override string SelectVerb =>
+            m_Pointer.Active ? "pinch" : Gamepad.current != null ? "press A" : m_MouseRay ? "click" : "pinch";
+
         public override bool TryGetRay(Hand hand, out Ray ray)
         {
             ray = default;

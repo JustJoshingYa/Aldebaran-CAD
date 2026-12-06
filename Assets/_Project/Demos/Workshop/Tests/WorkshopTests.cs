@@ -501,5 +501,70 @@ namespace CardboardXR.Demos.Workshop.Tests
             Assert.That(dial.Update(-0.9f, 2.2f), Is.EqualTo(-1), "the other way");
             Assert.That(dial.Update(0.9f, 2.25f), Is.EqualTo(1), "flicked straight across");
         }
+    
+
+        static PartData Box40() => new PartData
+        {
+            shape = PartShape.Box,
+            positionMm = Vector3.zero,
+            rotationDeg = Vector3.zero,
+            sizeMm = new Vector3(40f, 20f, 30f),
+        };
+
+        [Test]
+        public void TheArrowsMoveTheirFaceWithThePointer()
+        {
+            var part = Box40();
+            var grab = HandleMath.GrabPoint(part, HandleKind.Width);
+            var wider = HandleMath.Drag(HandleKind.Width, part, grab, grab + Vector3.right * 10f);
+            Assert.That(wider.sizeMm.x, Is.EqualTo(60f).Within(1e-3f), "both sides grow, so the face follows the pointer");
+            Assert.That(wider.positionMm, Is.EqualTo(part.positionMm), "it stays centred");
+
+            var taller = HandleMath.Drag(HandleKind.Height, part, HandleMath.GrabPoint(part, HandleKind.Height),
+                HandleMath.GrabPoint(part, HandleKind.Height) + Vector3.up * 10f);
+            Assert.That(taller.sizeMm.y, Is.EqualTo(30f).Within(1e-3f), "height grows upwards only");
+
+            var deeper = HandleMath.Drag(HandleKind.Depth, part, HandleMath.GrabPoint(part, HandleKind.Depth),
+                HandleMath.GrabPoint(part, HandleKind.Depth) + Vector3.back * 5f);
+            Assert.That(deeper.sizeMm.z, Is.EqualTo(40f).Within(1e-3f), "the depth arrow points at the user (-Z)");
+
+            var thin = HandleMath.Drag(HandleKind.Width, part, grab, grab + Vector3.left * 100f);
+            Assert.That(thin.sizeMm.x, Is.GreaterThan(0f), "never below the smallest size");
+        }
+
+        [Test]
+        public void TheCornerScalesTheWholePartInProportion()
+        {
+            var part = Box40();
+            var grab = HandleMath.GrabPoint(part, HandleKind.Scale);
+            var center = HandleMath.Center(part);
+            var bigger = HandleMath.Drag(HandleKind.Scale, part, grab, center + (grab - center) * 2f);
+            Assert.That(bigger.sizeMm.x, Is.EqualTo(80f).Within(0.05f));
+            Assert.That(bigger.sizeMm.y, Is.EqualTo(40f).Within(0.05f));
+            Assert.That(bigger.sizeMm.z, Is.EqualTo(60f).Within(0.05f));
+        }
+
+        [Test]
+        public void TheKnobTurnsThePartAboutItsBase()
+        {
+            var part = Box40();
+            var grab = HandleMath.GrabPoint(part, HandleKind.Turn);
+            var quarter = Quaternion.Euler(0f, 90f, 0f) * grab;
+            var turned = HandleMath.Drag(HandleKind.Turn, part, grab, quarter);
+            Assert.That(turned.rotationDeg.y, Is.EqualTo(90f).Within(1e-3f));
+            Assert.That(turned.sizeMm, Is.EqualTo(part.sizeMm));
+            Assert.That(HandleMath.GrabPoint(turned, HandleKind.Turn).x, Is.EqualTo(quarter.x).Within(0.01f), "the knob goes round with it");
+        }
+
+        [Test]
+        public void PointingAtAnArrowFollowsItsLine()
+        {
+            // A ray from above, straight down through x = 25 on a line along +X.
+            Assert.That(HandleMath.ClosestOnLine(Vector3.zero, Vector3.right, new Vector3(25f, 100f, -50f), new Vector3(0f, -1f, 0.5f).normalized, out var point));
+            Assert.That(point.x, Is.EqualTo(25f).Within(1e-3f));
+            Assert.That(point.y, Is.EqualTo(0f).Within(1e-3f));
+            Assert.That(HandleMath.ClosestOnLine(Vector3.zero, Vector3.right, new Vector3(-10f, 0f, 0f), Vector3.right, out _), Is.False, "along the line");
+            Assert.That(HandleMath.ClosestOnLine(Vector3.zero, Vector3.right, new Vector3(0f, 10f, 0f), Vector3.up, out _), Is.False, "behind the ray");
+        }
     }
 }

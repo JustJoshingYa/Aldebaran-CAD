@@ -219,6 +219,8 @@ namespace ProjectBootstrap
             var camera = cameraObject.AddComponent<Camera>();
             camera.clearFlags = CameraClearFlags.SolidColor;
             camera.backgroundColor = new Color(0f, 0f, 0f, 0f);
+            // HDR renders through a buffer with no alpha, which turns passthrough black.
+            camera.allowHDR = false;
             camera.nearClipPlane = 0.03f;
             camera.farClipPlane = 50f;
             cameraObject.AddComponent<AudioListener>();

@@ -125,6 +125,9 @@ namespace CardboardXR.Demos.Workshop
         // For the hint: what the user points and clicks with, such as "hand" or "controller".
         public virtual string PointerName => "hand";
 
+        // For the hints: what selecting is, as an instruction, such as "pinch" or "pull the trigger".
+        public virtual string SelectVerb => "pinch";
+
         // The input for the device the app is running on.
         public static WorkshopInput Create(CoreServices core, Transform parent, Material lineMaterial)
         {

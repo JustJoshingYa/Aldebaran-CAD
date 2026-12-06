@@ -18,7 +18,10 @@ namespace CardboardXR.Demos.Workshop
     //   - Part studio: Undo/Redo | Sketch, Extrude, Cut | Box, Cylinder, Sphere, Wedge | Copy, Color,
     //     Delete | Grid, Snap, Bench, Export. Point at a part and pinch to select it, holding the pinch
     //     to slide it; or pinch with the fingers on or next to a part to move it by hand. Moves snap to
-    //     the grid.
+    //     the grid. The selected part has handles (PartHandles): arrows for width, depth and height,
+    //     a corner cube to scale it all, and a knob on a ring to turn it; touch one and squeeze, or
+    //     point at one and select, then drag. Until the bench is down a card says to place it, with
+    //     its outline where it would go (BenchGuide).
     //   - Sketch: Undo/Redo | Line, Rectangle, Circle | Origin | Extrude, Cut, Clear | Grid, Snap |
     //     Done. A new sketch goes where the next pinch points: on the bench, or on a flat face of a
     //     part (top, side, end), with its origin where the pinch was, snapped (SketchPlane). Positions
@@ -137,6 +140,17 @@ namespace CardboardXR.Demos.Workshop
         float m_TrackedSince;
         // Moving a part by pointing at it: along a level plane at the part's base.
         bool m_RayDrag;
+        // The selected part's handles (PartHandles), and dragging one: by touching it (following the
+        // grip point) or by pointing at it (following where the ray comes nearest its line).
+        PartHandles m_Handles;
+        bool m_HandleDrag;
+        HandleKind m_HandleKind;
+        CadPart m_HandlePart;
+        PartData m_HandleStart;
+        Vector3 m_HandleGrabMm;
+        bool m_HandleByTouch;
+        // Until the bench is down: what to do, and where it would go.
+        BenchGuide m_Guide;
         int m_ClosedProfiles;
 
         RectTransform m_Panel;
@@ -199,6 +213,14 @@ namespace CardboardXR.Demos.Workshop
             m_SketchPlane.name = "Sketch Plane";
             m_SketchPlane.SetActive(false);
 
+            m_Handles = new GameObject("Part Handles").AddComponent<PartHandles>();
+            m_Handles.transform.SetParent(m_PartsRoot, false);
+            m_Handles.Init(m_LineMaterial);
+
+            m_Guide = new GameObject("Bench Guide").AddComponent<BenchGuide>();
+            m_Guide.transform.SetParent(transform, false);
+            m_Guide.Init(head, m_LineMaterial, m_GridMaterial);
+
             m_Input.Handler = this;
 
             m_Ring = new GameObject("Tool Ring").AddComponent<ToolRing>();
@@ -220,6 +242,7 @@ namespace CardboardXR.Demos.Workshop
                 m_Placer.Placed -= OnPlaced;
             // Core's pointer goes back to the gaze for the next scene.
             EndDialChange();
+            m_Guide.Hide();
             m_Input.Release();
             Debug.Log($"[Workshop] Leaving with {m_Document.Parts.Count} parts and {m_Document.Sketch.Count} sketch entities");
             // The bench is a placed object, which DemoManager removes; the parts under it go with it.
@@ -276,7 +299,7 @@ namespace CardboardXR.Demos.Workshop
         public bool TryBeginSelect(Hand hand, GameObject gazeTarget)
         {
             // A second pointer doesn't take over a select the first is in the middle of.
-            if (hand != m_Hand && (m_Dragged != null || m_SketchPinch || m_InGrace))
+            if (hand != m_Hand && (m_Dragged != null || m_SketchPinch || m_InGrace || m_HandleDrag))
                 return false;
             m_Hand = hand;
             if (m_Bench == null)
@@ -295,6 +318,9 @@ namespace CardboardXR.Demos.Workshop
 
             if (m_Mode == Mode.Sketch)
                 return m_PickingPlane ? PickPlaneClick() : SketchClick();
+
+            if (TryBeginHandleDrag(hand, gazeTarget))
+                return true;
 
             if (m_Input.TryGetGrip(hand, out var grip))
             {
@@ -345,6 +371,7 @@ namespace CardboardXR.Demos.Workshop
         {
             m_InGrace = false;
             SketchRelease();
+            EndHandleDrag();
             m_Input.SetPressed(m_Hand, false);
             if (m_Dragged == null)
                 return;
@@ -451,7 +478,7 @@ namespace CardboardXR.Demos.Workshop
         {
             if (m_Bench == null)
             {
-                Show("Put the workbench down first: point at a table and pinch.");
+                Show($"Put the workbench down first: point at a table and {m_Input.SelectVerb}.");
                 return;
             }
             if (m_Mode == Mode.Sketch)
@@ -853,13 +880,142 @@ namespace CardboardXR.Demos.Workshop
             return true;
         }
 
+        // ---------- the selected part's handles ----------
+
+        // A select on one of the selected part's handles, touched (the grip point near it) or pointed
+        // at, starts dragging it, as one undo step.
+        bool TryBeginHandleDrag(Hand hand, GameObject target)
+        {
+            var part = m_Document.Selected;
+            if (part == null || m_Handles.Part != part)
+                return false;
+            var kind = default(HandleKind);
+            var touch = m_Input.TryGetGrip(hand, out var grip) &&
+                        m_Handles.TryNearest(ToBenchMm(grip), HandleMath.TouchReachMm, out kind);
+            if (!touch && !m_Handles.TryGet(target, out kind))
+                return false;
+
+            EndDialChange();
+            m_HandleKind = kind;
+            m_HandlePart = part;
+            m_HandleStart = part.Data;
+            m_HandleByTouch = touch;
+            if (touch)
+            {
+                m_Smoothing.Reset();
+                m_HandleGrabMm = ToBenchMm(m_Smoothing.Filter(grip, Time.unscaledTimeAsDouble));
+            }
+            else if (!HandlePointMm(out m_HandleGrabMm))
+            {
+                m_HandleGrabMm = HandleMath.GrabPoint(m_HandleStart, kind);
+            }
+            m_Document.BeginChange();
+            m_HandleDrag = true;
+            m_Input.SetPressed(hand, true);
+            m_Input.Haptic(hand, 0.5f, 0.04f);
+            Debug.Log($"[Workshop] Dragging {part.name}'s {kind} handle by {(touch ? "touch" : "pointing")}");
+            return true;
+        }
+
+        // Where the pointer is along the handle being dragged, in bench mm: on the arrow's (or the
+        // corner's) line, nearest the ray; for the knob, where the ray meets the level of the ring.
+        bool HandlePointMm(out Vector3 mm)
+        {
+            var ray = PointerRay();
+            if (m_HandleKind == HandleKind.Turn)
+                return RayToBenchMm(ray, m_HandleStart.positionMm.y, out mm, out _);
+            var through = m_HandleKind == HandleKind.Scale ? HandleMath.Center(m_HandleStart) : HandleMath.GrabPoint(m_HandleStart, m_HandleKind);
+            return HandleMath.ClosestOnLine(through, HandleMath.Axis(m_HandleStart, m_HandleKind),
+                ToBenchMm(ray.origin), m_PartsRoot.InverseTransformDirection(ray.direction), out mm);
+        }
+
+        void UpdateHandleDrag()
+        {
+            if (!m_HandleDrag)
+                return;
+            if (m_HandlePart == null)
+            {
+                EndHandleDrag();
+                return;
+            }
+            Vector3 now;
+            if (m_HandleByTouch)
+            {
+                if (!m_Input.TryGetGrip(m_Hand, out var grip))
+                    return;
+                now = ToBenchMm(m_Smoothing.Filter(grip, Time.unscaledTimeAsDouble));
+            }
+            else if (!HandlePointMm(out now))
+            {
+                return;
+            }
+            var next = HandleMath.Drag(m_HandleKind, m_HandleStart, m_HandleGrabMm, now);
+            var current = m_HandlePart.Data;
+            if (next.sizeMm == current.sizeMm && next.rotationDeg == current.rotationDeg)
+                return;
+            m_Document.ModifyLive(m_HandlePart, next);
+            // A tick for each step of the grid or the angle.
+            m_Input.Haptic(m_Hand, 0.25f, 0.02f);
+        }
+
+        void EndHandleDrag()
+        {
+            if (!m_HandleDrag)
+                return;
+            m_HandleDrag = false;
+            m_Document.EndChange();
+            if (m_HandlePart != null)
+                Debug.Log($"[Workshop] {m_HandlePart.name}: {HandleMath.Describe(m_HandleKind, m_HandlePart.Data)}");
+            m_HandlePart = null;
+        }
+
+        // Shows the handles on the selected part in the part studio (not while it's being moved), and
+        // lights the one the fingers or the pointer are on, with a tick as they reach it.
+        void UpdateHandles()
+        {
+            m_Handles.Part = m_HandleDrag ? m_HandlePart
+                : m_Bench != null && m_Mode == Mode.Part && m_Dragged == null ? m_Document.Selected : null;
+            HandleKind? hover = null;
+            if (m_HandleDrag)
+            {
+                hover = m_HandleKind;
+            }
+            else if (m_Handles.Part != null)
+            {
+                if (m_Input.TryGetGrip(m_Hand, out var grip) && m_Handles.TryNearest(ToBenchMm(grip), HandleMath.TouchReachMm, out var touched))
+                    hover = touched;
+                else if (m_Handles.TryGet(m_Input.Target(m_Hand), out var pointed))
+                    hover = pointed;
+                if (hover.HasValue && hover != m_Handles.Hover)
+                    m_Input.Haptic(m_Hand, 0.2f, 0.02f);
+            }
+            m_Handles.Hover = hover;
+        }
+
+        // Until the bench is down: the card saying to place it, and its outline where the pointer
+        // would put it, if the device finds tables itself.
+        void UpdateGuide()
+        {
+            if (m_Bench != null)
+            {
+                m_Guide.Hide();
+                return;
+            }
+            var verb = m_Input.SelectVerb;
+            Pose? spot = m_Input.TryFindBenchSpot(PointerRay(), out var pose) ? pose : null;
+            var instructions = spot.HasValue
+                ? $"Point your {m_Input.PointerName} at a table. The blue outline shows where the bench goes: {verb} to put it there."
+                : $"Point your {m_Input.PointerName} (or look) at a table and {verb} to put the workbench there.";
+            m_Guide.Show(instructions, spot, $"{Capital(verb)} to place");
+        }
+
         // ---------- every frame ----------
 
         void Update()
         {
             if (m_Input == null)
                 return;
-            if (m_Dragged == null && !m_SketchPinch && !m_InGrace)
+            if (m_Dragged == null && !m_SketchPinch && !m_InGrace && !m_HandleDrag)
                 m_Hand = m_Input.PrimaryHand;
             var tracking = HandTracking();
             if (tracking && !m_WasTracking)
@@ -889,11 +1045,14 @@ namespace CardboardXR.Demos.Workshop
                 }
             }
             UpdateDrag(tracking);
+            UpdateHandleDrag();
             UpdateSketch();
             UpdateButtons();
             UpdateDial();
 
             m_Selection.Part = m_Document.Selected;
+            UpdateHandles();
+            UpdateGuide();
             m_Ring.WorkPoint = m_Bench != null ? m_Bench.position : null;
             if (m_Dirty)
             {
@@ -905,8 +1064,11 @@ namespace CardboardXR.Demos.Workshop
 
         string Hint()
         {
+            var verb = m_Input.SelectVerb;
             if (m_Bench == null)
-                return "Point your hand (or look) at a table and pinch to put the workbench there.";
+                return $"Point your {m_Input.PointerName} (or look) at a table and {verb} to put the workbench there.";
+            if (m_HandleDrag && m_HandlePart != null)
+                return $"{HandleMath.Describe(m_HandleKind, m_HandlePart.Data)}. Let go to finish.";
             if (m_Mode == Mode.Sketch)
             {
                 if (m_PickingPlane)
@@ -927,10 +1089,26 @@ namespace CardboardXR.Demos.Workshop
             }
             if (m_Dragged != null)
                 return "Move your hand to slide the part. Open your fingers to let go.";
+            if (m_Handles.Hover.HasValue)
+                return $"{Capital(verb)} and drag {HandleName(m_Handles.Hover.Value)}, or touch it and squeeze.";
             if (m_Document.Selected != null)
-                return $"Hold the pinch to slide it. The stick (or wheel) changes {m_DialField?.Label} and turns it; - and + pick what it changes.";
-            return m_Document.Parts.Count == 0 ? "Sketch a shape and extrude it, or add a part." : "Point at a part and pinch to select it; hold the pinch to slide it.";
+                return "Drag the arrows to resize it, the corner cube to scale it, the yellow knob to turn it. " +
+                       $"{Capital(verb)} on the part and hold to slide it. The stick changes {m_DialField?.Label}.";
+            return m_Document.Parts.Count == 0
+                ? "Sketch a shape and extrude it, or add a part."
+                : $"Point at a part and {verb} to select it, or touch it. Its arrows resize it and its ring turns it.";
         }
+
+        static string Capital(string text) => string.IsNullOrEmpty(text) ? text : char.ToUpperInvariant(text[0]) + text.Substring(1);
+
+        static string HandleName(HandleKind kind) => kind switch
+        {
+            HandleKind.Width => "the red arrow to change the width",
+            HandleKind.Depth => "the blue arrow to change the depth",
+            HandleKind.Height => "the green arrow to change the height",
+            HandleKind.Scale => "the corner cube to scale the whole part",
+            _ => "the yellow knob round the ring to turn the part",
+        };
 
         void Show(string message, float seconds = 4f)
         {
@@ -944,7 +1122,7 @@ namespace CardboardXR.Demos.Workshop
         {
             if (m_Bench == null)
             {
-                Show("Put the workbench down first: point at a table and pinch.");
+                Show($"Put the workbench down first: point at a table and {m_Input.SelectVerb}.");
                 return;
             }
             var part = m_Document.Add(shape, WorkshopMath.FreeSpot(m_Document.Parts));

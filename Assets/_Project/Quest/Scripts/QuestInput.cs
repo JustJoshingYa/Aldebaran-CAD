@@ -43,6 +43,8 @@ namespace CardboardXR.Quest
         // A pretend table this high off the floor, without the room's planes.
         const float k_TableMetres = 0.74f;
         const float k_MaxBenchMetres = 3f;
+        // A controller touches things this far ahead of its aim point.
+        const float k_TouchAheadMetres = 0.02f;
 
         static readonly List<XRHandSubsystem> s_HandSubsystems = new();
         static readonly List<ARRaycastHit> s_Hits = new();
@@ -76,6 +78,7 @@ namespace CardboardXR.Quest
         readonly Pointer[] m_Pointers = new Pointer[2];
         Hand m_Primary = Hand.Right;
         bool m_Released;
+        string m_LastSpot;
 
         public void Init(XROrigin origin, ARRaycastManager raycaster, ARPlaneManager planes, Material lineMaterial)
         {
@@ -118,6 +121,8 @@ namespace CardboardXR.Quest
         public override Hand PrimaryHand => m_Primary;
 
         public override string PointerName => m_Pointers[(int)m_Primary].Controller ? "controller" : "hand";
+
+        public override string SelectVerb => m_Pointers[(int)m_Primary].Controller ? "pull the trigger" : "pinch";
 
         public override bool TryGetRay(Hand hand, out Ray ray)
         {
@@ -208,7 +213,7 @@ namespace CardboardXR.Quest
                     if (plane == null || plane.alignment != PlaneAlignment.HorizontalUp || hit.distance > k_MaxBenchMetres)
                         continue;
                     pose = new Pose(hit.pose.position, FacingFrom(hit.pose.position, head));
-                    Debug.Log($"[Quest] Bench on a {plane.classifications} plane");
+                    LogSpot($"on a {plane.classifications} plane");
                     return true;
                 }
             }
@@ -217,8 +222,17 @@ namespace CardboardXR.Quest
             var tableY = head.y - floor > 1f ? floor + k_TableMetres : head.y - 0.45f;
             if (!SpotOnLevel(ray, tableY, head, k_MaxBenchMetres, out pose))
                 return false;
-            Debug.Log("[Quest] No plane there: bench on a pretend table");
+            LogSpot("on a pretend table (no plane there)");
             return true;
+        }
+
+        // The Workshop asks every frame, for its outline: logs only when the answer changes.
+        void LogSpot(string spot)
+        {
+            if (spot == m_LastSpot)
+                return;
+            m_LastSpot = spot;
+            Debug.Log($"[Quest] The bench would go {spot}");
         }
 
         static XRController Device(Hand hand) => hand == Hand.Right ? XRController.rightHand : XRController.leftHand;
@@ -266,13 +280,13 @@ namespace CardboardXR.Quest
             if (device != null && IsTracked(device) &&
                 TryPose(device, "pointerPosition", "pointerRotation", out var aimPosition, out var aimRotation))
             {
-                if (!TryPose(device, "devicePosition", "deviceRotation", out var gripPosition, out _))
-                    gripPosition = aimPosition;
                 pointer.Controller = true;
                 pointer.Tracked = true;
                 pointer.LastTracked = now;
                 pointer.Ray = new Ray(space.TransformPoint(aimPosition), space.rotation * aimRotation * Vector3.forward);
-                pointer.Grip = space.TransformPoint(gripPosition);
+                // What touches things is the controller's nose, just ahead of its aim point, not the
+                // middle of the handle in the palm.
+                pointer.Grip = pointer.Ray.GetPoint(k_TouchAheadMetres);
                 return Axis(device, "trigger", pointer.Held) || Axis(device, "grip", pointer.Held);
             }
 
