@@ -106,11 +106,12 @@ namespace CardboardXR.Demos.Workshop
         }
 
         /// <summary>Adds a part made elsewhere (such as by Extrude), giving it an id and a colour.</summary>
-        public CadPart AddPart(PartData data)
+        public CadPart AddPart(PartData data, bool keepColor = false)
         {
             BeginChange();
             data.id = m_NextId++;
-            data.colorIndex = (data.id - 1) % CadPart.Palette.Length;
+            if (!keepColor)
+                data.colorIndex = (data.id - 1) % CadPart.Palette.Length;
             var part = CadPart.Create(m_PartsRoot, m_Material, data);
             m_Parts.Add(part);
             Select(part);
@@ -140,6 +141,15 @@ namespace CardboardXR.Demos.Workshop
             return true;
         }
 
+        public void RemoveSketch(int index)
+        {
+            if (index < 0 || index >= m_Sketch.Count)
+                return;
+            BeginChange();
+            m_Sketch.RemoveAt(index);
+            EndChange();
+        }
+
         public void ClearSketch()
         {
             if (m_Sketch.Count == 0)
@@ -162,10 +172,9 @@ namespace CardboardXR.Demos.Workshop
             BeginChange();
             var consumed = new HashSet<int>();
             foreach (var profile in profiles)
-            {
-                made.Add(AddPart(m_SketchPlane.ToBench(SketchMath.ToPart(profile, 0f, extrudedMm))));
                 consumed.UnionWith(profile.Entities);
-            }
+            foreach (var data in PlanExtrude(extrudedMm))
+                made.Add(AddPart(data));
             for (var i = m_Sketch.Count - 1; i >= 0; i--)
             {
                 if (consumed.Contains(i))
@@ -181,28 +190,9 @@ namespace CardboardXR.Demos.Workshop
         /// through everything behind; sketched on the bench, it goes up through everything. Returns how many
         /// parts were cut: none leaves the document as it was.
         /// </summary>
-        public int Cut()
+        public int Cut(float? depthMm = null)
         {
-            var profiles = SketchMath.Profiles(m_Sketch);
-            if (profiles.Count == 0)
-                return 0;
-            var (bottom, top) = CutMath.Depth(m_SketchPlane, m_Parts);
-
-            var cut = new Dictionary<CadPart, PartData>();
-            var consumed = new HashSet<int>();
-            foreach (var profile in profiles)
-            {
-                var tool = m_SketchPlane.ToBench(SketchMath.ToPart(profile, bottom, top - bottom));
-                var toolBounds = CutMath.BoundsMm(tool);
-                foreach (var part in m_Parts)
-                {
-                    var data = cut.TryGetValue(part, out var pending) ? pending : part.Data;
-                    if (!CutMath.BoundsMm(data).Intersects(toolBounds))
-                        continue;
-                    cut[part] = CutMath.WithCut(data, tool);
-                    consumed.UnionWith(profile.Entities);
-                }
-            }
+            var cut = PlanCut(depthMm, out var consumed);
             if (cut.Count == 0)
                 return 0;
 
@@ -216,6 +206,44 @@ namespace CardboardXR.Demos.Workshop
             }
             EndChange();
             return cut.Count;
+        }
+
+        /// <summary>The parts Extrude would make, extrudedMm tall, placed on the bench: for a preview.</summary>
+        public List<PartData> PlanExtrude(float extrudedMm)
+        {
+            var parts = new List<PartData>();
+            foreach (var profile in SketchMath.Profiles(m_Sketch))
+                parts.Add(m_SketchPlane.ToBench(SketchMath.ToPart(profile, 0f, extrudedMm)));
+            return parts;
+        }
+
+        /// <summary>
+        /// What Cut would make of each part it touches, without changing anything: for a preview. Cuts
+        /// depthMm into the face (up from the bench), or all the way through when null. consumed: the
+        /// sketch entities that cut something.
+        /// </summary>
+        public Dictionary<CadPart, PartData> PlanCut(float? depthMm, out HashSet<int> consumed)
+        {
+            var cut = new Dictionary<CadPart, PartData>();
+            consumed = new HashSet<int>();
+            var profiles = SketchMath.Profiles(m_Sketch);
+            if (profiles.Count == 0)
+                return cut;
+            var (bottom, top) = CutMath.Depth(m_SketchPlane, m_Parts, depthMm);
+            foreach (var profile in profiles)
+            {
+                var tool = m_SketchPlane.ToBench(SketchMath.ToPart(profile, bottom, top - bottom));
+                var toolBounds = CutMath.BoundsMm(tool);
+                foreach (var part in m_Parts)
+                {
+                    var data = cut.TryGetValue(part, out var pending) ? pending : part.Data;
+                    if (!CutMath.BoundsMm(data).Intersects(toolBounds))
+                        continue;
+                    cut[part] = CutMath.WithCut(data, tool);
+                    consumed.UnionWith(profile.Entities);
+                }
+            }
+            return cut;
         }
 
         // ---------- parts ----------
@@ -246,6 +274,33 @@ namespace CardboardXR.Demos.Workshop
             m_Parts.Remove(part);
             Destroy(part.gameObject);
             EndChange();
+        }
+
+        /// <summary>
+        /// Takes the tool part out of every part it overlaps (as a hole or notch of its shape), then
+        /// removes the tool itself, as one undo step. Returns how many parts it cut; none changes nothing.
+        /// </summary>
+        public int Subtract(CadPart tool)
+        {
+            if (tool == null)
+                return 0;
+            var toolData = tool.Data;
+            var toolBounds = CutMath.BoundsMm(toolData);
+            var cut = new List<CadPart>();
+            foreach (var part in m_Parts)
+            {
+                if (part != tool && CutMath.BoundsMm(part.Data).Intersects(toolBounds))
+                    cut.Add(part);
+            }
+            if (cut.Count == 0)
+                return 0;
+            BeginChange();
+            foreach (var part in cut)
+                part.SetData(CutMath.WithCut(part.Data, toolData));
+            Delete(tool);
+            Select(cut[0]);
+            EndChange();
+            return cut.Count;
         }
 
         public CadPart Duplicate(CadPart part)
@@ -386,12 +441,23 @@ namespace CardboardXR.Demos.Workshop
         /// (below the plane) past every part behind it; from the bench, up past every part. A
         /// millimetre past each end, so the cut never shares a face with what it cuts.
         /// </summary>
-        public static (float bottom, float top) Depth(SketchPlane plane, IReadOnlyList<CadPart> parts)
+        public static (float bottom, float top) Depth(SketchPlane plane, IReadOnlyList<CadPart> parts, float? depthMm = null)
         {
             var datas = new List<PartData>(parts.Count);
             foreach (var part in parts)
                 datas.Add(part.Data);
-            return Depth(plane, datas);
+            return Depth(plane, datas, depthMm);
+        }
+
+        /// <summary>
+        /// A blind cut, depthMm deep: into the face from a part's face, up from the bench. Through all
+        /// (as above) when depthMm is null. A millimetre past the plane, so it opens out of the face.
+        /// </summary>
+        public static (float bottom, float top) Depth(SketchPlane plane, IReadOnlyList<PartData> parts, float? depthMm)
+        {
+            if (!depthMm.HasValue)
+                return Depth(plane, parts);
+            return plane.IsBench ? (-1f, depthMm.Value) : (-depthMm.Value, 1f);
         }
 
         public static (float bottom, float top) Depth(SketchPlane plane, IReadOnlyList<PartData> parts)

@@ -9,25 +9,64 @@ namespace CardboardXR.Demos.Workshop
         Line = 0,
         Rectangle = 1,
         Circle = 2,
+        // A regular polygon: centre A, a corner at B, `sides` corners.
+        Polygon = 3,
     }
 
     // One sketch entity, on the sketch plane, in millimetres of the bench (x, z): a line from A to B, a
-    // rectangle with corners A and B, or a circle with its centre at A passing through B.
+    // rectangle with corners A and B, a circle with its centre at A passing through B, or a regular
+    // polygon with its centre at A and a corner at B.
     [Serializable]
     public struct SketchEntity
     {
+        public const int DefaultSides = 6;
+
         public SketchKind kind;
         public Vector2 a;
         public Vector2 b;
+        // Polygon only; 0 (as saved before polygons) is a hexagon.
+        public int sides;
 
-        public SketchEntity(SketchKind kind, Vector2 a, Vector2 b)
+        public SketchEntity(SketchKind kind, Vector2 a, Vector2 b, int sides = 0)
         {
             this.kind = kind;
             this.a = a;
             this.b = b;
+            this.sides = sides;
         }
 
+        // A rectangle drawn from its centre out to a corner.
+        public static SketchEntity CenterRectangle(Vector2 centre, Vector2 corner) =>
+            new(SketchKind.Rectangle, 2f * centre - corner, corner);
+
         public float Radius => Vector2.Distance(a, b);
+
+        public int Sides => sides >= 3 ? sides : DefaultSides;
+
+        // A polygon's corners, counter-clockwise from B.
+        public List<Vector2> Corners()
+        {
+            var corners = new List<Vector2>(Sides);
+            var start = Mathf.Atan2(b.y - a.y, b.x - a.x);
+            for (var i = 0; i < Sides; i++)
+            {
+                var angle = start + i * Mathf.PI * 2f / Sides;
+                corners.Add(a + new Vector2(Mathf.Cos(angle), Mathf.Sin(angle)) * Radius);
+            }
+            return corners;
+        }
+
+        // "Hexagon" and the like.
+        public static string PolygonName(int sides) => sides switch
+        {
+            3 => "Triangle",
+            4 => "Square",
+            5 => "Pentagon",
+            6 => "Hexagon",
+            7 => "Heptagon",
+            8 => "Octagon",
+            _ => $"{sides}-gon",
+        };
 
         // Too small to keep: a click without a drag.
         public bool IsDegenerate => kind switch
@@ -41,6 +80,7 @@ namespace CardboardXR.Demos.Workshop
         {
             SketchKind.Line => $"{CadUnits.Mm(Vector2.Distance(a, b))} mm",
             SketchKind.Rectangle => $"{CadUnits.Mm(Mathf.Abs(b.x - a.x))} × {CadUnits.Mm(Mathf.Abs(b.y - a.y))} mm",
+            SketchKind.Polygon => $"{PolygonName(Sides)}, {CadUnits.Mm(Radius * 2f * Mathf.Cos(Mathf.PI / Sides))} mm across flats",
             _ => $"Ø {CadUnits.Mm(Radius * 2f)} mm",
         };
     }
@@ -97,7 +137,7 @@ namespace CardboardXR.Demos.Workshop
     {
         public SketchKind Kind;
         public List<int> Entities = new();
-        // The loop's corners, counter-clockwise in (x, z), for Kind == Line.
+        // The outline's corners, counter-clockwise in (x, z), for Kind == Line or Polygon.
         public List<Vector2> Points = new();
         public SketchEntity Shape;
     }
@@ -147,6 +187,11 @@ namespace CardboardXR.Demos.Workshop
                 case SketchKind.Circle:
                     yield return e.a;
                     break;
+                case SketchKind.Polygon:
+                    yield return e.a;
+                    foreach (var corner in e.Corners())
+                        yield return corner;
+                    break;
             }
         }
 
@@ -166,6 +211,10 @@ namespace CardboardXR.Demos.Workshop
                     points.Add(e.b);
                     points.Add(new Vector2(e.a.x, e.b.y));
                     points.Add(e.a);
+                    break;
+                case SketchKind.Polygon:
+                    points.AddRange(e.Corners());
+                    points.Add(points[0]);
                     break;
                 case SketchKind.Circle:
                     var r = e.Radius;
@@ -192,6 +241,8 @@ namespace CardboardXR.Demos.Workshop
                     continue;
                 if (e.kind == SketchKind.Line)
                     lines.Add(i);
+                else if (e.kind == SketchKind.Polygon)
+                    profiles.Add(new SketchProfile { Kind = e.kind, Entities = { i }, Shape = e, Points = e.Corners() });
                 else
                     profiles.Add(new SketchProfile { Kind = e.kind, Entities = { i }, Shape = e });
             }
@@ -255,6 +306,35 @@ namespace CardboardXR.Demos.Workshop
                 profiles.Add(new SketchProfile { Kind = SketchKind.Line, Entities = loop, Points = points });
             }
             return profiles;
+        }
+
+        // The entity whose outline passes nearest a point, within reachMm (-1 for none), for erasing.
+        public static int Nearest(IReadOnlyList<SketchEntity> entities, Vector2 pointMm, float reachMm)
+        {
+            var best = -1;
+            var bestDistance = reachMm;
+            for (var i = 0; i < entities.Count; i++)
+            {
+                var outline = Outline(entities[i]);
+                for (var j = 0; j + 1 < outline.Count; j++)
+                {
+                    var d = DistanceToSegment(pointMm, outline[j], outline[j + 1]);
+                    if (d <= bestDistance)
+                    {
+                        best = i;
+                        bestDistance = d;
+                    }
+                }
+            }
+            return best;
+        }
+
+        public static float DistanceToSegment(Vector2 p, Vector2 a, Vector2 b)
+        {
+            var ab = b - a;
+            var length = ab.sqrMagnitude;
+            var t = length < 1e-8f ? 0f : Mathf.Clamp01(Vector2.Dot(p - a, ab) / length);
+            return Vector2.Distance(p, a + ab * t);
         }
 
         // The polygon's area, positive when its points run counter-clockwise in (x, z).
@@ -350,7 +430,8 @@ namespace CardboardXR.Demos.Workshop
             Cross(b - a, p - a) >= 0f && Cross(c - b, p - b) >= 0f && Cross(a - c, p - c) >= 0f;
 
         // The part Extrude makes from a profile drawn heightMm above the bench, extrudedMm tall: a box
-        // for a rectangle, a cylinder for a circle, an extrusion of the loop otherwise.
+        // for a rectangle, a cylinder for a circle, an extrusion of the outline otherwise (a loop of
+        // lines, a polygon).
         public static PartData ToPart(SketchProfile profile, float planeMm, float extrudedMm)
         {
             var data = new PartData { rotationDeg = Vector3.zero };

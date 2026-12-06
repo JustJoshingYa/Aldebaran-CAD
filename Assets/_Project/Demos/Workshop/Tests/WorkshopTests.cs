@@ -1,5 +1,6 @@
 using NUnit.Framework;
 using UnityEngine;
+using UnityEngine.TestTools.Utils;
 
 namespace CardboardXR.Demos.Workshop.Tests
 {
@@ -565,6 +566,209 @@ namespace CardboardXR.Demos.Workshop.Tests
             Assert.That(point.y, Is.EqualTo(0f).Within(1e-3f));
             Assert.That(HandleMath.ClosestOnLine(Vector3.zero, Vector3.right, new Vector3(-10f, 0f, 0f), Vector3.right, out _), Is.False, "along the line");
             Assert.That(HandleMath.ClosestOnLine(Vector3.zero, Vector3.right, new Vector3(0f, 10f, 0f), Vector3.up, out _), Is.False, "behind the ray");
+        }
+
+        [Test]
+        public void AHexagonIsAClosedProfileThatExtrudesToItsOutline()
+        {
+            var hexagon = new SketchEntity(SketchKind.Polygon, Vector2.zero, new Vector2(10f, 0f), 6);
+            var profiles = SketchMath.Profiles(new[] { hexagon });
+            Assert.That(profiles.Count, Is.EqualTo(1));
+            Assert.That(profiles[0].Points.Count, Is.EqualTo(6));
+            Assert.That(SketchMath.SignedArea(profiles[0].Points), Is.GreaterThan(0f), "counter-clockwise");
+            var part = SketchMath.ToPart(profiles[0], 0f, 15f);
+            Assert.That(part.shape, Is.EqualTo(PartShape.Extrusion));
+            Assert.That(part.sizeMm.x, Is.EqualTo(20f).Within(1e-3f), "corner to corner");
+            Assert.That(part.sizeMm.z, Is.EqualTo(20f * Mathf.Cos(Mathf.PI / 6f)).Within(1e-3f), "across flats");
+            Assert.That(part.sizeMm.y, Is.EqualTo(15f));
+            Assert.That(new SketchEntity(SketchKind.Polygon, Vector2.zero, Vector2.right).Sides, Is.EqualTo(6), "unsaved sides: a hexagon");
+        }
+
+        [Test]
+        public void ACentreRectangleIsCentredOnItsFirstPoint()
+        {
+            var e = SketchEntity.CenterRectangle(new Vector2(10f, 5f), new Vector2(20f, 10f));
+            Assert.That(e.kind, Is.EqualTo(SketchKind.Rectangle));
+            Assert.That((e.a + e.b) * 0.5f, Is.EqualTo(new Vector2(10f, 5f)));
+            Assert.That(e.Describe(), Is.EqualTo("20 × 10 mm"));
+        }
+
+        [Test]
+        public void EraseFindsTheEntityUnderThePointer()
+        {
+            var sketch = new[]
+            {
+                new SketchEntity(SketchKind.Line, new Vector2(0f, 0f), new Vector2(50f, 0f)),
+                new SketchEntity(SketchKind.Circle, new Vector2(0f, 40f), new Vector2(10f, 40f)),
+            };
+            Assert.That(SketchMath.Nearest(sketch, new Vector2(25f, 2f), 5f), Is.EqualTo(0));
+            Assert.That(SketchMath.Nearest(sketch, new Vector2(0f, 51f), 5f), Is.EqualTo(1), "on the circle's edge");
+            Assert.That(SketchMath.Nearest(sketch, new Vector2(0f, 40f), 5f), Is.EqualTo(-1), "the circle's middle isn't on it");
+        }
+
+        [Test]
+        public void ABlindCutGoesItsDepthIntoTheFace()
+        {
+            var parts = new[] { Box40() };
+            var face = new SketchPlane { originMm = new Vector3(0f, 20f, 0f), rotation = Quaternion.identity };
+            Assert.That(CutMath.Depth(face, parts, 5f), Is.EqualTo((-5f, 1f)));
+            var bench = SketchPlane.Bench;
+            Assert.That(CutMath.Depth(bench, parts, 5f), Is.EqualTo((-1f, 5f)), "up from the bench");
+            Assert.That(CutMath.Depth(bench, parts, null), Is.EqualTo(CutMath.Depth(bench, parts)), "null: through all");
+        }
+
+        [Test]
+        public void ShellLeavesWallsAndAnOpenTop()
+        {
+            Assert.That(WorkshopMath.TryShell(Box40(), 2f, out var shelled));
+            Assert.That(shelled.cuts.Length, Is.EqualTo(1));
+            var inner = CadUnits.PartToMm(shelled) * shelled.cuts[0].Matrix;
+            var min = inner.MultiplyPoint3x4(new Vector3(-0.5f, 0f, -0.5f));
+            var max = inner.MultiplyPoint3x4(new Vector3(0.5f, 1f, 0.5f));
+            Assert.That(min.x, Is.EqualTo(-18f).Within(1e-3f));
+            Assert.That(min.y, Is.EqualTo(2f).Within(1e-3f), "a 2 mm floor");
+            Assert.That(max.y, Is.GreaterThan(20f), "out through the top");
+            Assert.That(max.z, Is.EqualTo(13f).Within(1e-3f));
+
+            var sphere = Box40();
+            sphere.shape = PartShape.Sphere;
+            Assert.That(WorkshopMath.TryShell(sphere, 2f, out _), Is.False);
+            var thin = Box40();
+            thin.sizeMm = new Vector3(3f, 20f, 30f);
+            Assert.That(WorkshopMath.TryShell(thin, 2f, out _), Is.False, "too thin for two walls");
+        }
+
+        [Test]
+        public void DropSetsAPartOnWhatIsUnderIt()
+        {
+            var lifted = Box40();
+            lifted.positionMm = new Vector3(5f, 50f, 0f);
+            Assert.That(WorkshopMath.DropY(lifted, new PartData[0]), Is.EqualTo(0f).Within(1e-3f), "onto the bench");
+            Assert.That(WorkshopMath.DropY(lifted, new[] { Box40() }), Is.EqualTo(20f).Within(1e-3f), "onto the box under it");
+            var aside = Box40();
+            aside.positionMm = new Vector3(200f, 0f, 0f);
+            Assert.That(WorkshopMath.DropY(lifted, new[] { aside }), Is.EqualTo(0f).Within(1e-3f), "not onto one beside it");
+        }
+
+        [Test]
+        public void ARayFindsTheFaceItEntersBy()
+        {
+            var box = Box40(); // 40 wide, 20 tall, 30 deep, standing on the bench
+            Assert.That(FaceMath.RayToFace(box, new Vector3(0f, 100f, 0f), Vector3.down, out var face, out var distance, out var normal));
+            Assert.That(face, Is.EqualTo(PartFace.Top));
+            Assert.That(distance, Is.EqualTo(80f).Within(1e-3f));
+            Assert.That(normal, Is.EqualTo(Vector3.up));
+            Assert.That(FaceMath.RayToFace(box, new Vector3(0f, 10f, -100f), Vector3.forward, out face, out _, out _));
+            Assert.That(face, Is.EqualTo(PartFace.Front), "the side facing the user is -Z");
+            Assert.That(FaceMath.RayToFace(box, new Vector3(100f, 10f, 0f), Vector3.left, out face, out _, out _));
+            Assert.That(face, Is.EqualTo(PartFace.Right));
+            Assert.That(FaceMath.RayToFace(box, new Vector3(100f, 100f, 0f), Vector3.right, out _, out _, out _), Is.False, "pointing away");
+
+            var cylinder = box;
+            cylinder.shape = PartShape.Cylinder;
+            Assert.That(FaceMath.RayToFace(cylinder, new Vector3(100f, 10f, 0f), Vector3.left, out face, out _, out normal));
+            Assert.That(face, Is.EqualTo(PartFace.Side));
+            Assert.That(normal.x, Is.EqualTo(1f).Within(1e-3f), "out from the axis");
+        }
+
+        [Test]
+        public void PushingAFaceMovesOnlyThatFace()
+        {
+            var box = Box40();
+            var right = FaceMath.Push(box, PartFace.Right, 10f);
+            Assert.That(right.sizeMm.x, Is.EqualTo(50f).Within(1e-3f));
+            Assert.That(right.positionMm.x - right.sizeMm.x * 0.5f, Is.EqualTo(-20f).Within(1e-3f), "the left side stays put");
+
+            var front = FaceMath.Push(box, PartFace.Front, 5f);
+            Assert.That(front.positionMm.z + front.sizeMm.z * 0.5f, Is.EqualTo(15f).Within(1e-3f), "the back stays put");
+
+            var bottom = FaceMath.Push(box, PartFace.Bottom, -5f);
+            Assert.That(bottom.sizeMm.y, Is.EqualTo(15f).Within(1e-3f));
+            Assert.That(bottom.positionMm.y + bottom.sizeMm.y, Is.EqualTo(20f).Within(1e-3f), "the top stays put");
+
+            var top = FaceMath.Push(box, PartFace.Top, 10f);
+            Assert.That(top.sizeMm.y, Is.EqualTo(30f).Within(1e-3f));
+            Assert.That(top.positionMm, Is.EqualTo(box.positionMm));
+
+            var cylinder = box;
+            cylinder.shape = PartShape.Cylinder;
+            cylinder.sizeMm = new Vector3(30f, 20f, 30f);
+            var wider = FaceMath.Push(cylinder, PartFace.Side, 5f);
+            Assert.That(wider.sizeMm, Is.EqualTo(new Vector3(40f, 20f, 40f)), "the round side changes the diameter");
+        }
+
+        [Test]
+        public void ShellOpensTheChosenFacesWithTheChosenWall()
+        {
+            var open = FaceMath.Bit(PartFace.Top) | FaceMath.Bit(PartFace.Front);
+            Assert.That(FaceMath.TryShell(Box40(), 3f, open, out var shelled));
+            var inner = CadUnits.PartToMm(shelled) * shelled.cuts[0].Matrix;
+            var min = inner.MultiplyPoint3x4(new Vector3(-0.5f, 0f, -0.5f));
+            var max = inner.MultiplyPoint3x4(new Vector3(0.5f, 1f, 0.5f));
+            Assert.That(min.x, Is.EqualTo(-17f).Within(1e-3f), "3 mm walls");
+            Assert.That(min.y, Is.EqualTo(3f).Within(1e-3f), "3 mm floor");
+            Assert.That(max.y, Is.GreaterThan(20f), "open top");
+            Assert.That(min.z, Is.LessThan(-15f), "open front");
+            Assert.That(max.z, Is.EqualTo(12f).Within(1e-3f), "closed back");
+
+            Assert.That(FaceMath.TryShell(Box40(), 10f, open, out _), Is.False, "a wall that fills the part");
+            var cylinder = Box40();
+            cylinder.shape = PartShape.Cylinder;
+            Assert.That(FaceMath.CanOpen(cylinder, PartFace.Top));
+            Assert.That(FaceMath.CanOpen(cylinder, PartFace.Front), Is.False, "a cylinder has no flat front");
+            Assert.That(FaceMath.Names(open), Is.EqualTo("top and front"));
+        }
+
+        [Test]
+        public void ExtrudingAFaceGrowsANewPartOutOfIt()
+        {
+            var box = Box40(); // x -20..20, y 0..20, z -15..15
+            var up = FaceMath.ExtrudeFace(box, PartFace.Top, 10f);
+            var b = CutMath.BoundsMm(up);
+            Assert.That(b.min.y, Is.EqualTo(20f).Within(1e-3f));
+            Assert.That(b.max.y, Is.EqualTo(30f).Within(1e-3f));
+            Assert.That(b.size.x, Is.EqualTo(40f).Within(1e-3f), "the face's own width");
+
+            b = CutMath.BoundsMm(FaceMath.ExtrudeFace(box, PartFace.Right, 8f));
+            Assert.That(b.min.x, Is.EqualTo(20f).Within(1e-3f));
+            Assert.That(b.max.x, Is.EqualTo(28f).Within(1e-3f));
+            Assert.That(b.min.y, Is.EqualTo(0f).Within(1e-3f));
+            Assert.That(b.size.z, Is.EqualTo(30f).Within(1e-3f));
+
+            b = CutMath.BoundsMm(FaceMath.ExtrudeFace(box, PartFace.Front, 5f));
+            Assert.That(b.min.z, Is.EqualTo(-20f).Within(1e-3f));
+            Assert.That(b.max.z, Is.EqualTo(-15f).Within(1e-3f));
+
+            Assert.That(FaceMath.Center(box, PartFace.Right), Is.EqualTo(new Vector3(20f, 10f, 0f)));
+            var cylinder = box;
+            cylinder.shape = PartShape.Cylinder;
+            Assert.That(FaceMath.CanExtrude(cylinder, PartFace.Top));
+            Assert.That(FaceMath.CanExtrude(cylinder, PartFace.Side), Is.False);
+        }
+
+        [Test]
+        public void PlacingStandsAPartOnASurface()
+        {
+            var part = Box40();
+            part.rotationDeg = new Vector3(0f, 30f, 0f);
+            var onTop = FaceMath.PlaceOn(part, new Vector3(5f, 20f, 0f), Vector3.up);
+            Assert.That(onTop.positionMm, Is.EqualTo(new Vector3(5f, 20f, 0f)));
+            Assert.That(onTop.rotationDeg.y, Is.EqualTo(30f).Within(0.01f), "keeps its turn");
+
+            var onSide = FaceMath.PlaceOn(Box40(), new Vector3(20f, 10f, 0f), Vector3.right);
+            Assert.That(Quaternion.Euler(onSide.rotationDeg) * Vector3.up, Is.EqualTo(Vector3.right).Using(Vector3EqualityComparer.Instance),
+                "standing out of the side");
+            Assert.That(CutMath.BoundsMm(onSide).min.x, Is.EqualTo(20f).Within(1e-3f), "its base on the side");
+        }
+
+        [Test]
+        public void AHoleGoesInAgainstTheSurface()
+        {
+            var tool = FaceMath.HoleTool(new Vector3(0f, 20f, 0f), Vector3.up, 5f, 30f);
+            var b = CutMath.BoundsMm(tool);
+            Assert.That(b.size.x, Is.EqualTo(5f).Within(1e-3f));
+            Assert.That(b.max.y, Is.EqualTo(21f).Within(1e-3f), "starting just outside");
+            Assert.That(b.min.y, Is.EqualTo(-10f).Within(1e-3f), "going down into the part");
         }
     }
 }

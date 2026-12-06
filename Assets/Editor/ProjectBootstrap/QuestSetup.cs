@@ -135,6 +135,9 @@ namespace ProjectBootstrap
         // The scenes a Quest build has: its own first, then the Workshop.
         internal static string[] BuildScenes()
         {
+            // The Material UI's fonts, with any icons named since they were made (Core's build does this
+            // for the phone).
+            MaterialAssets.Ensure();
             if (AssetDatabase.LoadAssetAtPath<SceneAsset>(QuestScene) == null)
                 BuildQuestScene();
             return new[] { QuestScene, WorkshopScene };

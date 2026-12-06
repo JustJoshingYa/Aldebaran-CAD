@@ -16,14 +16,23 @@ namespace CardboardXR.Demos.Workshop
     // workbench with a 10 mm grid is anchored there (Core's Placer). The tools are on a ring orbiting
     // the user (ToolRing), centred on the bench, laid out like Onshape's toolbar, one bar per mode:
     //   - Part studio: Undo/Redo | Sketch, Extrude, Cut | Box, Cylinder, Sphere, Wedge | Copy, Color,
-    //     Delete | Grid, Snap, Bench, Export. Point at a part and pinch to select it, holding the pinch
+    //     Delete | Subtract (the part's shape out of those it overlaps), Shell, Push/pull, Drop (onto
+    //     what's under it) | Grid, Snap, Bench, Export. Shell previews the part hollowed (Shell bar:
+    //     Cancel | Thinner, Thicker | Done): the dial sets the wall in 0.5 mm steps, and selecting a
+    //     face (outlined under the pointer, orange when open) opens or closes it. Face tools (modes,
+    //     PartFaces): Push/pull drags one face of any part; Hole drills a hole (the dial sizes it)
+    //     straight through the part where it points; Place on stands the selected part on a face of
+    //     another, or the bench. Extrude with no sketch picks a face and grows a new part out of it
+    //     (with the depth stage); Cut with no sketch is Hole. Point at a part and pinch to select it, holding the pinch
     //     to slide it; or pinch with the fingers on or next to a part to move it by hand. Moves snap to
     //     the grid. The selected part has handles (PartHandles): arrows for width, depth and height,
     //     a corner cube to scale it all, and a knob on a ring to turn it; touch one and squeeze, or
     //     point at one and select, then drag. Until the bench is down a card says to place it, with
     //     its outline where it would go (BenchGuide).
-    //   - Sketch: Undo/Redo | Line, Rectangle, Circle | Origin | Extrude, Cut, Clear | Grid, Snap |
-    //     Done. A new sketch goes where the next pinch points: on the bench, or on a flat face of a
+    //   - Sketch: Undo/Redo | Line, Rectangle, Centre rectangle, Circle, Polygon (tap again for 3 to 8
+    //     sides) | Origin, Erase | Extrude, Cut, Clear | Grid, Snap | Done. Extrude and Cut then ask
+    //     for a depth (Depth bar: Cancel, Through all, Done), previewing the result: drag along the
+    //     shape or turn the dial, then select without dragging or Done. A cut with a depth is a pocket. A new sketch goes where the next pinch points: on the bench, or on a flat face of a
     //     part (top, side, end), with its origin where the pinch was, snapped (SketchPlane). Positions
     //     in it are measured from that origin. Origin chooses again while the sketch is empty.
     //     Drawing works like a mouse where the ray meets the sketch: a pinch places the entity's origin
@@ -48,6 +57,28 @@ namespace CardboardXR.Demos.Workshop
         {
             Part,
             Sketch,
+        }
+
+        // A part studio tool that works on what the pointer is on: a face of a part (Push/pull, and
+        // Extrude with no sketch), or a point on a surface (Place, Hole).
+        enum FaceTool
+        {
+            None,
+            PushPull,
+            ExtrudeFace,
+            Place,
+            Hole,
+        }
+
+        // What a select in the sketch does: draw one of these, or erase what it's on.
+        enum SketchTool
+        {
+            Line,
+            Rectangle,
+            CenterRectangle,
+            Circle,
+            Polygon,
+            Erase,
         }
 
         // The hand takes a part when the pinch is this close to its bounds, in meters.
@@ -75,6 +106,16 @@ namespace CardboardXR.Demos.Workshop
 
         const string k_PartBar = "Part";
         const string k_SketchBar = "Sketch";
+        const string k_DepthBar = "Depth";
+        const string k_ShellBar = "Shell";
+        const string k_HoleBar = "Hole";
+        const float k_HoleStepMm = 0.5f;
+        // Shell's first wall, its steps and limits, and the most Extrude or Cut goes, in mm.
+        const float k_WallMm = 2f;
+        const float k_WallStepMm = 0.5f;
+        const float k_MinWallMm = 0.5f;
+        const float k_MaxWallMm = 50f;
+        const float k_MaxDepthMm = 300f;
 
         [SerializeField] GameObject m_BenchPrefab;
         [SerializeField] Material m_PartMaterial;
@@ -102,7 +143,66 @@ namespace CardboardXR.Demos.Workshop
         // Sketching.
         SketchView m_SketchView;
         GameObject m_SketchPlane;
-        SketchKind m_Tool = SketchKind.Rectangle;
+        SketchTool m_Tool = SketchTool.Rectangle;
+        int m_PolygonSides = SketchEntity.DefaultSides;
+        // Erase: the entity under the pointer, or -1.
+        int m_EraseIndex = -1;
+        // Extrude and Cut's depth, chosen before they're made: previews of the new parts (Extrude), or
+        // the cut parts' data before the preview cut them (Cut); the depth follows a drag along the
+        // sketch's normal through m_DepthAnchorMm, or the dial.
+        bool m_DepthStage;
+        bool m_DepthCut;
+        bool m_ThroughAll;
+        float m_DepthMm;
+        float m_LastExtrudeMm = k_ExtrudeMm;
+        float m_LastCutMm = k_ExtrudeMm;
+        Vector3 m_DepthAnchorMm;
+        bool m_DepthDragging;
+        bool m_DepthHasGrab;
+        bool m_DepthMoved;
+        float m_DepthGrabAlong;
+        float m_DepthGrabMm;
+        readonly List<CadPart> m_Previews = new();
+        readonly Dictionary<CadPart, PartData> m_CutOriginals = new();
+        // Faces: outlines of the one under the pointer and the chosen ones (FaceHighlights).
+        FaceHighlights m_Faces;
+        // Shell, chosen before it's made: the part shows hollowed as it would be; the dial or
+        // Thinner/Thicker set the wall, and selecting a face opens or closes it.
+        bool m_ShellStage;
+        CadPart m_ShellPart;
+        PartData m_ShellOriginal;
+        float m_ShellWallMm = k_WallMm;
+        int m_ShellOpen;
+        bool m_ShellValid;
+        // The face tool on, if any. Push/pull: selecting a part's face and dragging moves just that
+        // face. Extrude face: selecting a face grows a new part out of it (with a depth, as Extrude).
+        // Place: selecting a surface stands the selected part on it. Hole: selecting a surface drills
+        // a hole m_HoleMm across straight through that part.
+        FaceTool m_FaceTool;
+        float m_HoleMm = 5f;
+        // The surface point under the pointer for Place and Hole, snapped (WorkshopMath.FacePlane),
+        // and the part it's on (null: the bench).
+        bool m_HasSurface;
+        CadPart m_SurfacePart;
+        Vector3 m_SurfaceMm;
+        Vector3 m_SurfaceNormal;
+        // Extrude's depth stage started from a part's face rather than the sketch.
+        bool m_DepthFromFace;
+        CadPart m_DepthFacePart;
+        PartFace m_DepthFace;
+        Vector3 m_DepthNormal;
+        bool m_FaceDrag;
+        bool m_FaceHasGrab;
+        CadPart m_FacePart;
+        PartData m_FaceStart;
+        PartFace m_Face;
+        Vector3 m_FaceAnchorMm;
+        Vector3 m_FaceNormal;
+        float m_FaceGrabAlong;
+        // What the pointer is on, found each frame for the highlights.
+        bool m_HasHoverFace;
+        CadPart m_HoverPart;
+        PartFace m_HoverFace;
         // Every device's pointing, selecting, buttons and dial (WorkshopInput).
         WorkshopInput m_Input;
         // The dial (a stick, the mouse wheel) changes the selected part's active field, as one undo
@@ -217,6 +317,10 @@ namespace CardboardXR.Demos.Workshop
             m_Handles.transform.SetParent(m_PartsRoot, false);
             m_Handles.Init(m_LineMaterial);
 
+            m_Faces = new GameObject("Face Highlights").AddComponent<FaceHighlights>();
+            m_Faces.transform.SetParent(m_PartsRoot, false);
+            m_Faces.Init(m_LineMaterial);
+
             m_Guide = new GameObject("Bench Guide").AddComponent<BenchGuide>();
             m_Guide.transform.SetParent(transform, false);
             m_Guide.Init(head, m_LineMaterial, m_GridMaterial);
@@ -242,6 +346,9 @@ namespace CardboardXR.Demos.Workshop
                 m_Placer.Placed -= OnPlaced;
             // Core's pointer goes back to the gaze for the next scene.
             EndDialChange();
+            if (m_DepthStage)
+                EndDepth();
+            CancelShell();
             m_Guide.Hide();
             m_Input.Release();
             Debug.Log($"[Workshop] Leaving with {m_Document.Parts.Count} parts and {m_Document.Sketch.Count} sketch entities");
@@ -273,6 +380,8 @@ namespace CardboardXR.Demos.Workshop
                 return;
             FinishPinch();
             ExitSketch();
+            CancelShell();
+            SetFaceTool(FaceTool.None);
             m_PartsRoot.SetParent(transform, true);
             m_PartsRoot.gameObject.SetActive(false);
             if (m_OwnAnchor != null)
@@ -299,7 +408,7 @@ namespace CardboardXR.Demos.Workshop
         public bool TryBeginSelect(Hand hand, GameObject gazeTarget)
         {
             // A second pointer doesn't take over a select the first is in the middle of.
-            if (hand != m_Hand && (m_Dragged != null || m_SketchPinch || m_InGrace || m_HandleDrag))
+            if (hand != m_Hand && (m_Dragged != null || m_SketchPinch || m_InGrace || m_HandleDrag || m_DepthDragging || m_FaceDrag))
                 return false;
             m_Hand = hand;
             if (m_Bench == null)
@@ -315,6 +424,13 @@ namespace CardboardXR.Demos.Workshop
             }
             if (gazeTarget != null && gazeTarget.GetComponentInParent<Canvas>() != null)
                 return false;
+
+            if (m_DepthStage)
+                return BeginDepthDrag();
+            if (m_ShellStage)
+                return ShellClick();
+            if (m_FaceTool != FaceTool.None && m_Mode == Mode.Part && FaceToolClick())
+                return true;
 
             if (m_Mode == Mode.Sketch)
                 return m_PickingPlane ? PickPlaneClick() : SketchClick();
@@ -356,6 +472,15 @@ namespace CardboardXR.Demos.Workshop
         // moment, especially near the camera's edges.
         public void EndSelect(Hand hand, bool lost)
         {
+            if (m_DepthDragging)
+            {
+                // A select that didn't drag makes it, as a click would.
+                m_DepthDragging = false;
+                m_Input.SetPressed(hand, false);
+                if (!m_DepthMoved && !lost)
+                    CommitDepth();
+                return;
+            }
             if (lost && (m_Dragged != null || m_SketchPinch))
             {
                 m_InGrace = true;
@@ -370,8 +495,10 @@ namespace CardboardXR.Demos.Workshop
         void FinishPinch()
         {
             m_InGrace = false;
+            m_DepthDragging = false;
             SketchRelease();
             EndHandleDrag();
+            EndFaceDrag();
             m_Input.SetPressed(m_Hand, false);
             if (m_Dragged == null)
                 return;
@@ -484,6 +611,7 @@ namespace CardboardXR.Demos.Workshop
             if (m_Mode == Mode.Sketch)
                 return;
             FinishPinch();
+            SetFaceTool(FaceTool.None);
             m_Mode = Mode.Sketch;
             m_Document.Select(null);
             CancelEntity();
@@ -595,6 +723,8 @@ namespace CardboardXR.Demos.Workshop
 
         void ExitSketch()
         {
+            if (m_DepthStage)
+                EndDepth();
             if (m_Mode != Mode.Sketch)
                 return;
             CancelEntity();
@@ -607,12 +737,28 @@ namespace CardboardXR.Demos.Workshop
             m_Dirty = true;
         }
 
-        void PickTool(SketchKind tool)
+        // Picking Polygon again while it's the tool changes its number of sides, 3 to 8.
+        void PickTool(SketchTool tool)
         {
             CancelEntity();
+            if (tool == SketchTool.Polygon && m_Tool == SketchTool.Polygon)
+            {
+                m_PolygonSides = m_PolygonSides >= 8 ? 3 : m_PolygonSides + 1;
+                Show($"{SketchEntity.PolygonName(m_PolygonSides)}: {m_PolygonSides} sides. Tap Polygon again to change.", 3f);
+            }
             m_Tool = tool;
             m_Dirty = true;
         }
+
+        // The entity the current tool draws from its origin to the cursor.
+        SketchEntity MakeEntity(Vector2 origin, Vector2 cursor) => m_Tool switch
+        {
+            SketchTool.Line => new SketchEntity(SketchKind.Line, origin, cursor),
+            SketchTool.CenterRectangle => SketchEntity.CenterRectangle(origin, cursor),
+            SketchTool.Circle => new SketchEntity(SketchKind.Circle, origin, cursor),
+            SketchTool.Polygon => new SketchEntity(SketchKind.Polygon, origin, cursor, m_PolygonSides),
+            _ => new SketchEntity(SketchKind.Rectangle, origin, cursor),
+        };
 
         // Drops the entity being drawn, if any.
         void CancelEntity()
@@ -665,6 +811,17 @@ namespace CardboardXR.Demos.Workshop
         {
             if (!m_HasCursor)
                 return false;
+            if (m_Tool == SketchTool.Erase)
+            {
+                if (m_EraseIndex >= 0)
+                {
+                    Debug.Log($"[Workshop] Erased a {m_Document.Sketch[m_EraseIndex].kind.ToString().ToLowerInvariant()}");
+                    m_Document.RemoveSketch(m_EraseIndex);
+                    m_EraseIndex = -1;
+                    m_Input.Haptic(m_Hand, 0.4f, 0.03f);
+                }
+                return true;
+            }
             m_SketchPinch = true;
             m_Input.SetPressed(m_Hand, true);
             if (!m_HasOrigin)
@@ -697,7 +854,7 @@ namespace CardboardXR.Demos.Workshop
         // again. Clicking the origin itself stops without drawing.
         void FinishEntity()
         {
-            var entity = new SketchEntity(m_Tool, m_Origin, m_Cursor);
+            var entity = MakeEntity(m_Origin, m_Cursor);
             m_SketchView.SetPreview(null);
             if (entity.IsDegenerate)
             {
@@ -706,7 +863,7 @@ namespace CardboardXR.Demos.Workshop
             }
             m_Document.AddSketch(entity);
             Debug.Log($"[Workshop] Drew a {m_Tool.ToString().ToLowerInvariant()}, {entity.Describe()}; {m_Document.Sketch.Count} in the sketch");
-            if (m_Tool == SketchKind.Line && !m_CursorOnPoint)
+            if (m_Tool == SketchTool.Line && !m_CursorOnPoint)
             {
                 m_Origin = m_Cursor;
                 m_PinchFinished = true;
@@ -721,6 +878,13 @@ namespace CardboardXR.Demos.Workshop
         {
             if (m_Mode != Mode.Sketch || m_Bench == null)
                 return;
+            if (m_DepthStage)
+            {
+                m_SketchView.SetCursor(null, false, null);
+                m_SketchView.SetPreview(null);
+                m_Input.SetRayEnd(m_Hand, null);
+                return;
+            }
             if (m_PickingPlane)
             {
                 UpdatePick();
@@ -739,12 +903,23 @@ namespace CardboardXR.Demos.Workshop
                 return;
             }
 
+            if (m_Tool == SketchTool.Erase)
+            {
+                // What's under the pointer lights up, to be erased.
+                m_Cursor = hit;
+                m_EraseIndex = SketchMath.Nearest(m_Document.Sketch, hit, k_SnapReachMm);
+                var under = m_EraseIndex >= 0 ? m_Document.Sketch[m_EraseIndex] : (SketchEntity?)null;
+                m_SketchView.SetOrigin(null);
+                m_SketchView.SetPreview(under);
+                m_SketchView.SetCursor(hit, under.HasValue, under.HasValue ? $"Erase {under.Value.kind.ToString().ToLowerInvariant()}" : null);
+                return;
+            }
             m_Cursor = SketchMath.Snap(hit, m_Document.Sketch, k_SnapReachMm, out m_CursorOnPoint);
             m_SketchView.SetOrigin(m_HasOrigin ? m_Origin : null);
             string label;
             if (m_HasOrigin)
             {
-                var entity = new SketchEntity(m_Tool, m_Origin, m_Cursor);
+                var entity = MakeEntity(m_Origin, m_Cursor);
                 m_SketchView.SetPreview(entity);
                 label = entity.Describe();
             }
@@ -756,34 +931,716 @@ namespace CardboardXR.Demos.Workshop
             m_SketchView.SetCursor(m_Cursor, m_CursorOnPoint, label);
         }
 
-        void Extrude()
+        // ---------- extrude and cut, with a depth ----------
+
+        // Extrude and Cut ask how far first: the new parts (or the cut parts) show as they'd be made,
+        // and the depth follows a drag along the sketch's normal, or the dial, in grid steps. A select
+        // without dragging, Confirm, Done or the same tool again makes it; Cancel goes back. Cut starts
+        // through everything; giving it a depth makes a pocket that deep.
+        void Extrude() => StartDepth(cut: false);
+
+        void Cut() => StartDepth(cut: true);
+
+        void StartDepth(bool cut)
         {
-            var made = m_Document.Extrude(k_ExtrudeMm);
-            if (made.Count == 0)
+            if (m_DepthStage)
             {
-                Show("Draw a closed shape first: a rectangle, a circle, or lines that join up into a loop.");
+                if (m_DepthCut == cut)
+                {
+                    CommitDepth();
+                    return;
+                }
+                EndDepth();
+            }
+            if (m_Bench == null)
+            {
+                Show($"Put the workbench down first: point at a table and {m_Input.SelectVerb}.");
                 return;
             }
-            Debug.Log($"[Workshop] Extruded {made.Count} profiles {CadUnits.Mm(k_ExtrudeMm)} mm; {m_Document.Parts.Count} parts");
-            ExitSketch();
-            Show($"Extruded {made.Count} {(made.Count == 1 ? "shape" : "shapes")} {CadUnits.Mm(k_ExtrudeMm)} mm. Use H to change the height.", 5f);
+            var plan = m_Document.PlanExtrude(1f);
+            if (plan.Count == 0)
+            {
+                // No sketch to use: in the part studio, pick a face instead.
+                if (m_Mode == Mode.Part && m_Document.Parts.Count > 0)
+                {
+                    SetFaceTool(cut ? FaceTool.Hole : FaceTool.ExtrudeFace);
+                    return;
+                }
+                Show("Draw a closed shape first: a rectangle, a circle, a polygon, or lines that join up into a loop.");
+                return;
+            }
+            if (cut && m_Document.PlanCut(null, out _).Count == 0)
+            {
+                Show("Nothing to cut: draw the shape over a part.");
+                return;
+            }
+            FinishPinch();
+            CancelEntity();
+            EndDialChange();
+            m_PickingPlane = false;
+            var sum = Vector3.zero;
+            foreach (var data in plan)
+                sum += data.positionMm;
+            m_DepthAnchorMm = sum / plan.Count;
+            m_DepthNormal = m_Document.SketchPlane.Normal;
+            m_DepthFromFace = false;
+            SetFaceTool(FaceTool.None);
+            m_DepthStage = true;
+            m_DepthCut = cut;
+            m_ThroughAll = cut;
+            m_DepthMm = cut ? m_LastCutMm : m_LastExtrudeMm;
+            m_Ring.Show(k_DepthBar);
+            UpdateDepthPreview();
+            m_Dirty = true;
+            Debug.Log($"[Workshop] {(cut ? "Cut" : "Extrude")}: choosing the depth for {plan.Count} profiles");
         }
 
-        void Cut()
+        // Extrude from a part's face: a new part grows out of it, with the depth chosen as for a sketch.
+        void StartFaceExtrude(CadPart part, PartFace face)
         {
-            var started = Time.realtimeSinceStartup;
-            var cut = m_Document.Cut();
-            if (cut == 0)
+            FinishPinch();
+            EndDialChange();
+            m_FaceTool = FaceTool.None;
+            m_DepthFromFace = true;
+            m_DepthFacePart = part;
+            m_DepthFace = face;
+            m_DepthAnchorMm = FaceMath.Center(part.Data, face);
+            m_DepthNormal = FaceMath.Normal(part.Data, face);
+            m_DepthStage = true;
+            m_DepthCut = false;
+            m_ThroughAll = false;
+            m_DepthMm = m_LastExtrudeMm;
+            m_Ring.Show(k_DepthBar);
+            UpdateDepthPreview();
+            m_Dirty = true;
+            Debug.Log($"[Workshop] Extrude: from the {FaceMath.Name(face)} of {part.name}");
+        }
+
+        void CommitDepth()
+        {
+            if (!m_DepthStage)
+                return;
+            var cut = m_DepthCut;
+            var depth = m_DepthMm;
+            var throughAll = m_ThroughAll;
+            EndDepth();
+            if (cut)
             {
-                Show(m_ClosedProfiles == 0
-                    ? "Draw a closed shape first: a rectangle, a circle, or lines that join up into a loop."
-                    : "Nothing to cut: draw the shape over a part.");
+                var started = Time.realtimeSinceStartup;
+                var count = m_Document.Cut(throughAll ? null : depth);
+                if (count == 0)
+                {
+                    Show("Nothing to cut: draw the shape over a part.");
+                    return;
+                }
+                if (!throughAll)
+                    m_LastCutMm = depth;
+                var how = throughAll
+                    ? m_Document.SketchPlane.IsBench ? "up through everything" : "into the face, all the way through"
+                    : $"{CadUnits.Mm(depth)} mm deep";
+                Debug.Log($"[Workshop] Cut {count} parts {how} in {(Time.realtimeSinceStartup - started) * 1000f:F0} ms");
+                ExitSketch();
+                Show($"Cut {(count == 1 ? "1 part" : $"{count} parts")} {how}. Undo to put it back.", 5f);
+            }
+            else
+            {
+                if (m_DepthFromFace)
+                {
+                    if (m_DepthFacePart == null)
+                        return;
+                    var grown = m_Document.AddPart(FaceMath.ExtrudeFace(m_DepthFacePart.Data, m_DepthFace, depth), keepColor: true);
+                    m_LastExtrudeMm = depth;
+                    Debug.Log($"[Workshop] Extruded the {FaceMath.Name(m_DepthFace)} of {m_DepthFacePart.name} {CadUnits.Mm(depth)} mm: {grown.name}");
+                    Show($"Extruded the {FaceMath.Name(m_DepthFace)} {CadUnits.Mm(depth)} mm.", 4f);
+                    return;
+                }
+                var made = m_Document.Extrude(depth);
+                m_LastExtrudeMm = depth;
+                Debug.Log($"[Workshop] Extruded {made.Count} profiles {CadUnits.Mm(depth)} mm; {m_Document.Parts.Count} parts");
+                ExitSketch();
+                Show($"Extruded {made.Count} {(made.Count == 1 ? "shape" : "shapes")} {CadUnits.Mm(depth)} mm.", 4f);
+            }
+        }
+
+        void CancelDepth()
+        {
+            if (!m_DepthStage)
+                return;
+            EndDepth();
+            Show("Cancelled: the sketch is as it was.", 2f);
+        }
+
+        // Out of the depth stage, with the previews gone and the parts as they were.
+        void EndDepth()
+        {
+            m_DepthStage = false;
+            m_DepthDragging = false;
+            RestoreCutPreview();
+            foreach (var preview in m_Previews)
+            {
+                if (preview != null)
+                    Destroy(preview.gameObject);
+            }
+            m_Previews.Clear();
+            m_Ring.Show(m_Mode == Mode.Sketch ? k_SketchBar : k_PartBar);
+            m_Dirty = true;
+        }
+
+        void UpdateDepthPreview()
+        {
+            RestoreCutPreview();
+            if (!m_DepthCut)
+            {
+                var plan = m_DepthFromFace
+                    ? m_DepthFacePart != null
+                        ? new List<PartData> { FaceMath.ExtrudeFace(m_DepthFacePart.Data, m_DepthFace, m_DepthMm) }
+                        : new List<PartData>()
+                    : m_Document.PlanExtrude(m_DepthMm);
+                for (var i = 0; i < plan.Count; i++)
+                {
+                    var data = plan[i];
+                    if (!m_DepthFromFace)
+                        data.colorIndex = 1;
+                    if (i < m_Previews.Count)
+                    {
+                        m_Previews[i].SetData(data);
+                        continue;
+                    }
+                    var preview = CadPart.Create(m_PartsRoot, m_PartMaterial, data);
+                    preview.name = "Extrude Preview";
+                    m_Previews.Add(preview);
+                }
                 return;
             }
-            var through = m_Document.SketchPlane.IsBench ? "up through everything" : "into the face, all the way through";
-            Debug.Log($"[Workshop] Cut {cut} parts {through} in {(Time.realtimeSinceStartup - started) * 1000f:F0} ms");
-            ExitSketch();
-            Show($"Cut {(cut == 1 ? "1 part" : $"{cut} parts")} {through}. Undo to put it back.", 5f);
+            foreach (var pair in m_Document.PlanCut(m_ThroughAll ? null : m_DepthMm, out _))
+            {
+                m_CutOriginals[pair.Key] = pair.Key.Data;
+                pair.Key.SetData(pair.Value);
+            }
+        }
+
+        void RestoreCutPreview()
+        {
+            foreach (var pair in m_CutOriginals)
+            {
+                if (pair.Key != null)
+                    pair.Key.SetData(pair.Value);
+            }
+            m_CutOriginals.Clear();
+        }
+
+        // How deep "through all" goes now, to carry on from when it's dragged or dialled.
+        float ThroughDepthMm()
+        {
+            var (bottom, top) = CutMath.Depth(m_Document.SketchPlane, m_Document.Parts);
+            return m_Document.SketchPlane.IsBench ? top : -bottom;
+        }
+
+        void SetDepth(float mm)
+        {
+            mm = Mathf.Min(CadSnap.Size(mm), k_MaxDepthMm);
+            if (!m_ThroughAll && Mathf.Approximately(mm, m_DepthMm))
+                return;
+            m_ThroughAll = false;
+            m_DepthMm = mm;
+            UpdateDepthPreview();
+            m_Input.Haptic(m_Hand, 0.3f, 0.025f);
+            m_Dirty = true;
+        }
+
+        void StepDepth(int direction) =>
+            SetDepth((m_DepthCut && m_ThroughAll ? ThroughDepthMm() : m_DepthMm) + direction * CadSnap.GridMm);
+
+        void ThroughAll()
+        {
+            if (!m_DepthStage || !m_DepthCut || m_ThroughAll)
+                return;
+            m_ThroughAll = true;
+            UpdateDepthPreview();
+            m_Dirty = true;
+        }
+
+        // A select in the depth stage: drags the depth (or, let go without dragging, makes it).
+        bool BeginDepthDrag()
+        {
+            m_DepthDragging = true;
+            m_DepthMoved = false;
+            m_DepthHasGrab = DepthAlong(out m_DepthGrabAlong);
+            m_DepthGrabMm = m_DepthCut && m_ThroughAll ? ThroughDepthMm() : m_DepthMm;
+            m_Input.SetPressed(m_Hand, true);
+            return true;
+        }
+
+        // How far along the sketch's normal (through the profiles' middle) the pointer is, in mm.
+        bool DepthAlong(out float along)
+        {
+            along = 0f;
+            var ray = PointerRay();
+            var normal = m_DepthNormal;
+            if (!HandleMath.ClosestOnLine(m_DepthAnchorMm, normal, ToBenchMm(ray.origin),
+                    m_PartsRoot.InverseTransformDirection(ray.direction), out var point))
+                return false;
+            along = Vector3.Dot(point - m_DepthAnchorMm, normal);
+            return true;
+        }
+
+        void UpdateDepthDrag()
+        {
+            if (!m_DepthDragging || !m_DepthHasGrab || !DepthAlong(out var along))
+                return;
+            var moved = along - m_DepthGrabAlong;
+            if (Mathf.Abs(moved) > 2f)
+                m_DepthMoved = true;
+            if (!m_DepthMoved)
+                return;
+            // Extruding grows out of the face; cutting goes into it, except up from the bench.
+            var into = m_DepthCut && !m_Document.SketchPlane.IsBench;
+            SetDepth(m_DepthGrabMm + (into ? -moved : moved));
+        }
+
+        string DepthLabel() => !m_DepthCut ? $"Extrude {CadUnits.Mm(m_DepthMm)} mm"
+            : m_ThroughAll ? "Cut through all" : $"Cut {CadUnits.Mm(m_DepthMm)} mm deep";
+
+        // ---------- part features ----------
+
+        // The selected part's shape taken out of every part it overlaps; then it's gone.
+        void SubtractSelected()
+        {
+            var tool = m_Document.Selected;
+            if (tool == null)
+                return;
+            var name = tool.name;
+            var count = m_Document.Subtract(tool);
+            if (count == 0)
+            {
+                Show("Move this part into another first: Subtract takes its shape out of the parts it overlaps.");
+                return;
+            }
+            Debug.Log($"[Workshop] Subtracted {name} from {count} parts");
+            Show($"Took {name} out of {(count == 1 ? "1 part" : $"{count} parts")}. Undo to put it back.", 5f);
+        }
+
+        // ---------- shell: wall and open faces ----------
+
+        // Shell asks first: the part shows hollowed as it would be, open at the top to begin with. The
+        // dial (or Thinner/Thicker) sets the wall in half millimetres; selecting a face of the part
+        // opens or closes it (any face of a box, the ends of a cylinder or extruded shape). Done,
+        // Confirm or Shell again makes it, as one undo step; Cancel leaves the part as it was.
+        void StartShell()
+        {
+            if (m_ShellStage)
+            {
+                CommitShell();
+                return;
+            }
+            var part = m_Document.Selected;
+            if (part == null)
+                return;
+            if (part.Data.shape is PartShape.Sphere or PartShape.Wedge)
+            {
+                Show("Shell works on boxes, cylinders and extruded shapes.");
+                return;
+            }
+            FinishPinch();
+            EndDialChange();
+            SetFaceTool(FaceTool.None);
+            m_ShellStage = true;
+            m_ShellPart = part;
+            m_ShellOriginal = part.Data;
+            m_ShellOpen = FaceMath.Bit(PartFace.Top);
+            // A wall the part can take: the last one used, thinner if need be.
+            while (m_ShellWallMm > k_MinWallMm && !FaceMath.TryShell(m_ShellOriginal, m_ShellWallMm, m_ShellOpen, out _))
+                m_ShellWallMm = Mathf.Max(k_MinWallMm, m_ShellWallMm - k_WallStepMm);
+            m_Ring.Show(k_ShellBar);
+            UpdateShellPreview();
+            Debug.Log($"[Workshop] Shell {part.name}: choosing the wall and open faces");
+        }
+
+        void UpdateShellPreview()
+        {
+            if (m_ShellPart == null)
+                return;
+            m_ShellValid = FaceMath.TryShell(m_ShellOriginal, m_ShellWallMm, m_ShellOpen, out var shelled);
+            m_ShellPart.SetData(m_ShellValid ? shelled : m_ShellOriginal);
+            m_Dirty = true;
+        }
+
+        void StepWall(int direction)
+        {
+            var wall = Mathf.Clamp(m_ShellWallMm + direction * k_WallStepMm, k_MinWallMm, k_MaxWallMm);
+            if (Mathf.Approximately(wall, m_ShellWallMm))
+                return;
+            if (!FaceMath.TryShell(m_ShellOriginal, wall, m_ShellOpen, out _))
+            {
+                Show($"A {CadUnits.Mm(wall)} mm wall would fill the part.", 2f);
+                return;
+            }
+            m_ShellWallMm = wall;
+            UpdateShellPreview();
+            m_Input.Haptic(m_Hand, 0.3f, 0.025f);
+        }
+
+        // A select in the shell stage: on one of the part's faces, opens or closes it.
+        bool ShellClick()
+        {
+            if (!m_HasHoverFace || m_HoverPart != m_ShellPart)
+            {
+                Show("Point at a face of the part to open or close it.", 2f);
+                return true;
+            }
+            if (!FaceMath.CanOpen(m_ShellOriginal, m_HoverFace))
+            {
+                Show("Only the top and bottom of a round or sketched part can be open.", 3f);
+                return true;
+            }
+            m_ShellOpen ^= FaceMath.Bit(m_HoverFace);
+            UpdateShellPreview();
+            m_Input.Haptic(m_Hand, 0.4f, 0.03f);
+            return true;
+        }
+
+        void CommitShell()
+        {
+            if (!m_ShellStage)
+                return;
+            var part = m_ShellPart;
+            var valid = FaceMath.TryShell(m_ShellOriginal, m_ShellWallMm, m_ShellOpen, out var shelled) && m_ShellValid;
+            EndShell();
+            if (part == null || !valid)
+                return;
+            m_Document.Modify(part, _ => shelled);
+            var open = m_ShellOpen == 0 ? "closed all round (hollow inside)" : $"open at the {FaceMath.Names(m_ShellOpen)}";
+            Debug.Log($"[Workshop] Shelled {part.name}: {CadUnits.Mm(m_ShellWallMm)} mm walls, {open}");
+            Show($"Hollowed with {CadUnits.Mm(m_ShellWallMm)} mm walls, {open}.", 4f);
+        }
+
+        void CancelShell()
+        {
+            if (m_ShellStage)
+                EndShell();
+        }
+
+        // Out of the shell stage, with the part as it was (CommitShell then makes it, with undo).
+        void EndShell()
+        {
+            m_ShellStage = false;
+            if (m_ShellPart != null)
+                m_ShellPart.SetData(m_ShellOriginal);
+            m_ShellPart = null;
+            m_Ring.Show(m_Mode == Mode.Sketch ? k_SketchBar : k_PartBar);
+            m_Dirty = true;
+        }
+
+        string ShellLabel() =>
+            $"Shell {CadUnits.Mm(m_ShellWallMm)} mm, {(m_ShellOpen == 0 ? "closed" : $"open: {FaceMath.Names(m_ShellOpen)}")}";
+
+        // ---------- push/pull: one face at a time ----------
+
+        // Turns a face tool on (or off, if it's on already).
+        void SetFaceTool(FaceTool tool)
+        {
+            if (tool != FaceTool.None && tool == m_FaceTool)
+                tool = FaceTool.None;
+            if (tool == FaceTool.Place && m_Document.Selected == null)
+            {
+                Show("Select the part to place first.");
+                return;
+            }
+            var wasHole = m_FaceTool == FaceTool.Hole;
+            m_FaceTool = tool;
+            if (tool == FaceTool.Hole)
+                m_Ring.Show(k_HoleBar);
+            else if (wasHole)
+                m_Ring.Show(m_Mode == Mode.Sketch ? k_SketchBar : k_PartBar);
+            var verb = m_Input.SelectVerb;
+            switch (tool)
+            {
+                case FaceTool.PushPull:
+                    Show($"Push/pull: point at a face of any part, {verb} and drag it out or in.", 3f);
+                    break;
+                case FaceTool.ExtrudeFace:
+                    Show($"Extrude: point at a face of a part and {verb} to grow a new part out of it.", 3f);
+                    break;
+                case FaceTool.Place:
+                    Show($"Place: point at a face of another part, or the bench, and {verb} to stand {m_Document.Selected.name} on it.", 3f);
+                    break;
+                case FaceTool.Hole:
+                    Show($"Hole: point at a part and {verb} to drill a Ø{CadUnits.Mm(m_HoleMm)} mm hole straight through it.", 3f);
+                    break;
+            }
+            m_Dirty = true;
+        }
+
+        // A select with a face tool on: true if it did something with it.
+        bool FaceToolClick()
+        {
+            switch (m_FaceTool)
+            {
+                case FaceTool.PushPull:
+                    return BeginFaceDrag();
+                case FaceTool.ExtrudeFace:
+                    if (!m_HasHoverFace)
+                        return false;
+                    if (!FaceMath.CanExtrude(m_HoverPart.Data, m_HoverFace))
+                    {
+                        Show("Extrude works on the flat faces of boxes and the ends of cylinders and extruded shapes.", 3f);
+                        return true;
+                    }
+                    StartFaceExtrude(m_HoverPart, m_HoverFace);
+                    return true;
+                case FaceTool.Place:
+                {
+                    var part = m_Document.Selected;
+                    if (!m_HasSurface || part == null)
+                        return false;
+                    var placed = FaceMath.PlaceOn(part.Data, m_SurfaceMm, m_SurfaceNormal);
+                    m_Document.Modify(part, _ => placed);
+                    var on = m_SurfacePart != null ? m_SurfacePart.name : "the bench";
+                    Debug.Log($"[Workshop] Placed {part.name} on {on}");
+                    Show($"Placed {part.name} on {on}.", 3f);
+                    m_Input.Haptic(m_Hand, 0.5f, 0.04f);
+                    SetFaceTool(FaceTool.None);
+                    return true;
+                }
+                case FaceTool.Hole:
+                {
+                    var part = m_SurfacePart;
+                    if (!m_HasSurface || part == null)
+                        return false;
+                    var tool = HoleTool(part);
+                    m_Document.Modify(part, d => CutMath.WithCut(d, tool));
+                    Debug.Log($"[Workshop] Drilled a Ø{CadUnits.Mm(m_HoleMm)} mm hole in {part.name}");
+                    m_Input.Haptic(m_Hand, 0.5f, 0.04f);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        // The hole the Hole tool would drill at the surface point: through the whole part.
+        PartData HoleTool(CadPart part) =>
+            FaceMath.HoleTool(m_SurfaceMm, m_SurfaceNormal, m_HoleMm, CutMath.BoundsMm(part.Data).size.magnitude + 2f);
+
+        void StepHole(int direction)
+        {
+            var size = Mathf.Clamp(m_HoleMm + direction * k_HoleStepMm, 1f, 100f);
+            if (Mathf.Approximately(size, m_HoleMm))
+                return;
+            m_HoleMm = size;
+            m_Input.Haptic(m_Hand, 0.3f, 0.025f);
+            m_Dirty = true;
+        }
+
+        // The surface the pointer's ray meets first (a part's, not exclude's, or the bench's when
+        // allowed), with the point snapped to the grid from the face's middle (to the grid on the
+        // bench), as the sketch's origin is.
+        bool SurfaceUnderPointer(CadPart exclude, bool allowBench, out CadPart part, out Vector3 pointMm, out Vector3 normal)
+        {
+            part = null;
+            pointMm = default;
+            normal = Vector3.up;
+            var ray = PointerRay();
+            var best = k_MaxPointerMetres;
+            var found = false;
+            foreach (var candidate in m_Document.Parts)
+            {
+                if (candidate == exclude)
+                    continue;
+                var collider = candidate.GetComponent<Collider>();
+                if (collider == null || !collider.Raycast(ray, out var hit, best))
+                    continue;
+                best = hit.distance;
+                part = candidate;
+                found = true;
+                var plane = WorkshopMath.FacePlane(candidate.Data, ToBenchMm(hit.point), m_PartsRoot.InverseTransformDirection(hit.normal));
+                pointMm = plane.originMm;
+                normal = plane.Normal;
+            }
+            if (allowBench && RayToBenchMm(ray, 0f, out var benchMm, out var benchDistance) && benchDistance < best &&
+                Mathf.Abs(benchMm.x) <= WorkshopBench.PlateSizeMm * 0.5f && Mathf.Abs(benchMm.z) <= WorkshopBench.PlateSizeMm * 0.5f)
+            {
+                part = null;
+                found = true;
+                pointMm = new Vector3(CadSnap.Length(benchMm.x), 0f, CadSnap.Length(benchMm.z));
+                normal = Vector3.up;
+            }
+            return found;
+        }
+
+        // The face of a part the pointer's ray enters first (only), in bench mm.
+        bool FaceUnderPointer(CadPart only, out CadPart part, out PartFace face, out Vector3 hitMm, out Vector3 normal)
+        {
+            part = null;
+            face = default;
+            hitMm = default;
+            normal = default;
+            var ray = PointerRay();
+            var origin = ToBenchMm(ray.origin);
+            var direction = m_PartsRoot.InverseTransformDirection(ray.direction);
+            var best = k_MaxPointerMetres * CadUnits.MmPerMetre;
+            foreach (var candidate in m_Document.Parts)
+            {
+                if (only != null && candidate != only)
+                    continue;
+                var data = candidate == m_ShellPart ? m_ShellOriginal : candidate.Data;
+                if (!FaceMath.RayToFace(data, origin, direction, out var f, out var distance, out var n) || distance >= best)
+                    continue;
+                best = distance;
+                part = candidate;
+                face = f;
+                normal = n;
+                hitMm = origin + direction * distance;
+            }
+            return part != null;
+        }
+
+        bool BeginFaceDrag()
+        {
+            if (!FaceUnderPointer(null, out var part, out var face, out var hit, out var normal))
+                return false;
+            EndDialChange();
+            m_Document.Select(part);
+            m_Document.BeginChange();
+            m_FaceDrag = true;
+            m_FacePart = part;
+            m_FaceStart = part.Data;
+            m_Face = face;
+            m_FaceAnchorMm = hit;
+            m_FaceNormal = normal;
+            m_FaceHasGrab = FaceAlong(out m_FaceGrabAlong);
+            m_Input.SetPressed(m_Hand, true);
+            m_Input.Haptic(m_Hand, 0.5f, 0.04f);
+            Debug.Log($"[Workshop] Pushing the {FaceMath.Name(face)} of {part.name}");
+            return true;
+        }
+
+        // How far out along the face's normal the pointer is, from where the face was grabbed, in mm.
+        bool FaceAlong(out float along)
+        {
+            along = 0f;
+            var ray = PointerRay();
+            if (!HandleMath.ClosestOnLine(m_FaceAnchorMm, m_FaceNormal, ToBenchMm(ray.origin),
+                    m_PartsRoot.InverseTransformDirection(ray.direction), out var point))
+                return false;
+            along = Vector3.Dot(point - m_FaceAnchorMm, m_FaceNormal);
+            return true;
+        }
+
+        void UpdateFaceDrag()
+        {
+            if (!m_FaceDrag)
+                return;
+            if (m_FacePart == null)
+            {
+                EndFaceDrag();
+                return;
+            }
+            if (!m_FaceHasGrab || !FaceAlong(out var along))
+                return;
+            var next = FaceMath.Push(m_FaceStart, m_Face, along - m_FaceGrabAlong);
+            var current = m_FacePart.Data;
+            if (next.sizeMm == current.sizeMm && next.positionMm == current.positionMm)
+                return;
+            m_Document.ModifyLive(m_FacePart, next);
+            m_Input.Haptic(m_Hand, 0.25f, 0.02f);
+        }
+
+        void EndFaceDrag()
+        {
+            if (!m_FaceDrag)
+                return;
+            m_FaceDrag = false;
+            m_Document.EndChange();
+            if (m_FacePart != null)
+            {
+                var s = m_FacePart.Data.sizeMm;
+                Debug.Log($"[Workshop] {m_FacePart.name} now {CadUnits.Mm(s.x)} × {CadUnits.Mm(s.z)} × {CadUnits.Mm(s.y)} mm");
+            }
+            m_FacePart = null;
+        }
+
+        // Outlines what the face tools would act on: the face under the pointer (shell, push/pull,
+        // extrude), the face being dragged, the shell's open faces, where Place would stand the
+        // selected part, and the hole Hole would drill.
+        void UpdateFaces()
+        {
+            var wasFace = m_HasHoverFace ? (m_HoverPart, m_HoverFace) : default;
+            m_HasHoverFace = false;
+            m_HasSurface = false;
+            var partTools = m_Bench != null && m_Mode == Mode.Part && !m_DepthStage;
+            var boxFaces = m_Bench != null && (m_ShellStage ||
+                                               (partTools && !m_FaceDrag && m_FaceTool is FaceTool.PushPull or FaceTool.ExtrudeFace));
+            if (boxFaces && FaceUnderPointer(m_ShellStage ? m_ShellPart : null, out var part, out var face, out _, out _))
+            {
+                m_HasHoverFace = true;
+                m_HoverPart = part;
+                m_HoverFace = face;
+                if (wasFace != (part, face))
+                    m_Input.Haptic(m_Hand, 0.15f, 0.015f);
+            }
+            if (partTools && m_FaceTool is FaceTool.Place or FaceTool.Hole)
+            {
+                var place = m_FaceTool == FaceTool.Place;
+                m_HasSurface = SurfaceUnderPointer(place ? m_Document.Selected : null, place,
+                    out m_SurfacePart, out m_SurfaceMm, out m_SurfaceNormal);
+            }
+
+            m_Faces.Begin();
+            var good = new Color(0.3f, 1f, 0.5f);
+            if (m_ShellStage && m_ShellPart != null)
+            {
+                for (var f = PartFace.Top; f <= PartFace.Side; f++)
+                {
+                    if (FaceMath.Has(m_ShellOpen, f) && FaceMath.CanOpen(m_ShellOriginal, f))
+                        m_Faces.Add(m_ShellOriginal, f, new Color(1f, 0.6f, 0.2f), 2f);
+                }
+            }
+            if (m_FaceDrag && m_FacePart != null)
+            {
+                m_Faces.Add(m_FacePart.Data, m_Face, good, 2f);
+            }
+            else if (m_HasHoverFace)
+            {
+                var data = m_HoverPart == m_ShellPart ? m_ShellOriginal : m_HoverPart.Data;
+                var usable = m_FaceTool != FaceTool.ExtrudeFace || FaceMath.CanExtrude(data, m_HoverFace);
+                m_Faces.Add(data, m_HoverFace, usable ? new Color(0.3f, 0.85f, 1f) : new Color(1f, 0.35f, 0.3f));
+            }
+            if (m_HasSurface && m_FaceTool == FaceTool.Place && m_Document.Selected != null)
+            {
+                // The part's footprint and top where it would stand.
+                var placed = FaceMath.PlaceOn(m_Document.Selected.Data, m_SurfaceMm, m_SurfaceNormal);
+                m_Faces.Add(placed, PartFace.Bottom, good, 2f);
+                m_Faces.Add(placed, PartFace.Top, good);
+            }
+            if (m_HasSurface && m_FaceTool == FaceTool.Hole && m_SurfacePart != null)
+                m_Faces.Add(HoleTool(m_SurfacePart), PartFace.Bottom, new Color(1f, 0.6f, 0.2f), 2f);
+            m_Faces.End();
+        }
+
+        // Sets the selected part down on whatever is under it, or the bench.
+        void DropSelected()
+        {
+            var part = m_Document.Selected;
+            if (part == null)
+                return;
+            var others = new List<PartData>();
+            foreach (var other in m_Document.Parts)
+            {
+                if (other != part)
+                    others.Add(other.Data);
+            }
+            var y = WorkshopMath.DropY(part.Data, others);
+            if (Mathf.Abs(y - part.Data.positionMm.y) < 0.05f)
+            {
+                Show("It's already resting on something.", 2f);
+                return;
+            }
+            m_Document.Modify(part, d =>
+            {
+                d.positionMm.y = y;
+                return d;
+            });
+            Debug.Log($"[Workshop] Dropped {part.name} to {CadUnits.Mm(y)} mm");
         }
 
         // ---------- buttons and the dial ----------
@@ -792,6 +1649,27 @@ namespace CardboardXR.Demos.Workshop
         // cancel drops what's being drawn, leaves the sketch, or clears the selection.
         void UpdateButtons()
         {
+            if (m_DepthStage)
+            {
+                if (m_Input.WasPressed(WorkshopButton.Confirm))
+                    CommitDepth();
+                else if (m_Input.WasPressed(WorkshopButton.Cancel) || m_Input.WasPressed(WorkshopButton.Undo))
+                    CancelDepth();
+                return;
+            }
+            if (m_ShellStage)
+            {
+                if (m_Input.WasPressed(WorkshopButton.Confirm))
+                    CommitShell();
+                else if (m_Input.WasPressed(WorkshopButton.Cancel) || m_Input.WasPressed(WorkshopButton.Undo))
+                    CancelShell();
+                return;
+            }
+            if (m_FaceTool != FaceTool.None && !m_FaceDrag && m_Input.WasPressed(WorkshopButton.Cancel))
+            {
+                SetFaceTool(FaceTool.None);
+                return;
+            }
             if (m_Input.WasPressed(WorkshopButton.Undo))
             {
                 EndDialChange();
@@ -806,7 +1684,7 @@ namespace CardboardXR.Demos.Workshop
             {
                 if (!m_HasOrigin)
                     ExitSketch();
-                else if (m_Tool == SketchKind.Line)
+                else if (m_Tool == SketchTool.Line)
                     CancelEntity(); // ends the chain; what's drawn stays
                 else if (m_HasCursor)
                     FinishEntity();
@@ -831,6 +1709,24 @@ namespace CardboardXR.Demos.Workshop
             var dial = m_Input.Dial;
             var up = m_DialY.Update(dial.y, now) + m_Input.DialSteps;
             var across = m_DialX.Update(dial.x, now);
+            if (m_DepthStage)
+            {
+                if (up != 0)
+                    StepDepth(Math.Sign(up));
+                return;
+            }
+            if (m_ShellStage)
+            {
+                if (up != 0)
+                    StepWall(Math.Sign(up));
+                return;
+            }
+            if (m_FaceTool == FaceTool.Hole)
+            {
+                if (up != 0)
+                    StepHole(Math.Sign(up));
+                return;
+            }
             var part = m_Document.Selected;
             if (part == null || m_Mode != Mode.Part || m_Dragged != null || m_DialField == null)
             {
@@ -974,7 +1870,8 @@ namespace CardboardXR.Demos.Workshop
         void UpdateHandles()
         {
             m_Handles.Part = m_HandleDrag ? m_HandlePart
-                : m_Bench != null && m_Mode == Mode.Part && m_Dragged == null ? m_Document.Selected : null;
+                : m_Bench != null && m_Mode == Mode.Part && m_Dragged == null && !m_DepthStage && !m_ShellStage && m_FaceTool == FaceTool.None
+                    ? m_Document.Selected : null;
             HandleKind? hover = null;
             if (m_HandleDrag)
             {
@@ -1015,7 +1912,7 @@ namespace CardboardXR.Demos.Workshop
         {
             if (m_Input == null)
                 return;
-            if (m_Dragged == null && !m_SketchPinch && !m_InGrace && !m_HandleDrag)
+            if (m_Dragged == null && !m_SketchPinch && !m_InGrace && !m_HandleDrag && !m_DepthDragging && !m_FaceDrag)
                 m_Hand = m_Input.PrimaryHand;
             var tracking = HandTracking();
             if (tracking && !m_WasTracking)
@@ -1046,12 +1943,15 @@ namespace CardboardXR.Demos.Workshop
             }
             UpdateDrag(tracking);
             UpdateHandleDrag();
+            UpdateDepthDrag();
+            UpdateFaceDrag();
             UpdateSketch();
             UpdateButtons();
             UpdateDial();
 
             m_Selection.Part = m_Document.Selected;
             UpdateHandles();
+            UpdateFaces();
             UpdateGuide();
             m_Ring.WorkPoint = m_Bench != null ? m_Bench.position : null;
             if (m_Dirty)
@@ -1069,21 +1969,38 @@ namespace CardboardXR.Demos.Workshop
                 return $"Point your {m_Input.PointerName} (or look) at a table and {verb} to put the workbench there.";
             if (m_HandleDrag && m_HandlePart != null)
                 return $"{HandleMath.Describe(m_HandleKind, m_HandlePart.Data)}. Let go to finish.";
+            if (m_ShellStage)
+                return $"{ShellLabel()}. The stick (or Thinner/Thicker) sets the wall; point at a face and {verb} to open or close it. " +
+                       "Done when it's right.";
+            if (m_FaceDrag && m_FacePart != null)
+            {
+                var size = m_FacePart.Data.sizeMm;
+                return $"Moving the {FaceMath.Name(m_Face)}: {CadUnits.Mm(size.x)} × {CadUnits.Mm(size.z)} × {CadUnits.Mm(size.y)} mm. Let go to finish.";
+            }
+            if (m_Mode == Mode.Part && m_FaceTool != FaceTool.None)
+                return FaceToolHint(verb);
+            if (m_DepthStage)
+                return $"{DepthLabel()}. {Capital(verb)} and drag along the shape, or use the stick, to change it. " +
+                       $"{Capital(verb)} without dragging (or Done) to make it; Cancel to go back.";
             if (m_Mode == Mode.Sketch)
             {
                 if (m_PickingPlane)
-                    return "Point at the bench or a flat face of a part and pinch: the sketch goes there, with its origin where you pinch.";
+                    return $"Point at the bench or a flat face of a part and {verb}: the sketch goes there, with its origin where you point.";
                 if (m_HasOrigin)
                 {
-                    return m_Tool == SketchKind.Line
-                        ? "Point at the end and pinch. Lines carry on from there; pinch the same point again to stop."
-                        : "Point to size it and pinch to finish. Pinch the origin again to cancel.";
+                    return m_Tool == SketchTool.Line
+                        ? $"Point at the end and {verb}. Lines carry on from there; {verb} the same point again to stop."
+                        : $"Point to size it and {verb} to finish. {Capital(verb)} the origin again to cancel.";
                 }
                 var draw = m_Tool switch
                 {
-                    SketchKind.Line => "Point with your hand and pinch to place the line's start.",
-                    SketchKind.Rectangle => "Point with your hand and pinch to place the rectangle's first corner.",
-                    _ => "Point with your hand and pinch to place the circle's centre.",
+                    SketchTool.Line => $"Point and {verb} to place the line's start.",
+                    SketchTool.Rectangle => $"Point and {verb} to place the rectangle's first corner.",
+                    SketchTool.CenterRectangle => $"Point and {verb} to place the rectangle's centre.",
+                    SketchTool.Circle => $"Point and {verb} to place the circle's centre.",
+                    SketchTool.Polygon => $"Point and {verb} to place the {SketchEntity.PolygonName(m_PolygonSides).ToLowerInvariant()}'s centre. " +
+                                          "Tap Polygon again for more sides.",
+                    _ => $"Point at a line or shape and {verb} to erase it.",
                 };
                 return m_ClosedProfiles > 0 ? $"{draw} Extrude turns the blue shapes into parts; Cut takes them out of parts." : draw;
             }
@@ -1097,6 +2014,34 @@ namespace CardboardXR.Demos.Workshop
             return m_Document.Parts.Count == 0
                 ? "Sketch a shape and extrude it, or add a part."
                 : $"Point at a part and {verb} to select it, or touch it. Its arrows resize it and its ring turns it.";
+        }
+
+        string FaceToolHint(string verb)
+        {
+            switch (m_FaceTool)
+            {
+                case FaceTool.PushPull:
+                    return m_HasHoverFace
+                        ? $"{Capital(verb)} and drag the {FaceMath.Name(m_HoverFace)} of {m_HoverPart.name} out or in."
+                        : "Push/pull: point at a face of a part to move just that face. Cancel (or Push/pull) to stop.";
+                case FaceTool.ExtrudeFace:
+                    if (!m_HasHoverFace)
+                        return "Extrude: point at a face of a part to grow a new part out of it. Cancel to stop.";
+                    return FaceMath.CanExtrude(m_HoverPart.Data, m_HoverFace)
+                        ? $"{Capital(verb)} to extrude the {FaceMath.Name(m_HoverFace)} of {m_HoverPart.name}, then set how far."
+                        : $"The {FaceMath.Name(m_HoverFace)} of a {m_HoverPart.Data.shape.ToString().ToLowerInvariant()} can't be extruded: try a flat face.";
+                case FaceTool.Place:
+                    if (m_Document.Selected == null)
+                        return "Select a part to place.";
+                    return m_HasSurface
+                        ? $"{Capital(verb)} to stand {m_Document.Selected.name} on {(m_SurfacePart != null ? $"{m_SurfacePart.name}" : "the bench")} there."
+                        : $"Point at a face of another part, or the bench, to stand {m_Document.Selected.name} on it.";
+                case FaceTool.Hole:
+                    return m_HasSurface && m_SurfacePart != null
+                        ? $"{Capital(verb)} to drill a Ø{CadUnits.Mm(m_HoleMm)} mm hole through {m_SurfacePart.name}. The stick (or Smaller/Bigger) sizes it."
+                        : $"Hole: point at a part. Ø{CadUnits.Mm(m_HoleMm)} mm; the stick (or Smaller/Bigger) sizes it. Done to stop.";
+            }
+            return "";
         }
 
         static string Capital(string text) => string.IsNullOrEmpty(text) ? text : char.ToUpperInvariant(text[0]) + text.Substring(1);
@@ -1212,6 +2157,15 @@ namespace CardboardXR.Demos.Workshop
                 },
                 new[]
                 {
+                    new ToolRing.Tool("subtract", "remove_circle_outline", "Subtract", SubtractSelected),
+                    new ToolRing.Tool("shell", "border_outer", "Shell", StartShell),
+                    new ToolRing.Tool("pushpull", "aspect_ratio", "Push/pull", () => SetFaceTool(FaceTool.PushPull)),
+                    new ToolRing.Tool("hole", "adjust", "Hole", () => SetFaceTool(FaceTool.Hole)),
+                    new ToolRing.Tool("place", "move_down", "Place on", () => SetFaceTool(FaceTool.Place)),
+                    new ToolRing.Tool("drop", "vertical_align_bottom", "Drop", DropSelected),
+                },
+                new[]
+                {
                     settings[0],
                     settings[1],
                     new ToolRing.Tool("bench", "open_with", "Bench", MoveBench),
@@ -1222,11 +2176,17 @@ namespace CardboardXR.Demos.Workshop
                 undo,
                 new[]
                 {
-                    new ToolRing.Tool("line", "timeline", "Line", () => PickTool(SketchKind.Line)),
-                    new ToolRing.Tool("rectangle", "crop_square", "Rectangle", () => PickTool(SketchKind.Rectangle)),
-                    new ToolRing.Tool("circletool", "radio_button_unchecked", "Circle", () => PickTool(SketchKind.Circle)),
+                    new ToolRing.Tool("line", "timeline", "Line", () => PickTool(SketchTool.Line)),
+                    new ToolRing.Tool("rectangle", "crop_square", "Rectangle", () => PickTool(SketchTool.Rectangle)),
+                    new ToolRing.Tool("centerrect", "crop_free", "Centre rect", () => PickTool(SketchTool.CenterRectangle)),
+                    new ToolRing.Tool("circletool", "radio_button_unchecked", "Circle", () => PickTool(SketchTool.Circle)),
+                    new ToolRing.Tool("polygon", "hexagon", "Hexagon", () => PickTool(SketchTool.Polygon)),
                 },
-                new[] { new ToolRing.Tool("plane", "place", "Origin", PickPlane) },
+                new[]
+                {
+                    new ToolRing.Tool("plane", "place", "Origin", PickPlane),
+                    new ToolRing.Tool("erase", "backspace", "Erase", () => PickTool(SketchTool.Erase)),
+                },
                 new[]
                 {
                     new ToolRing.Tool("extrude", "publish", "Extrude", Extrude),
@@ -1235,6 +2195,31 @@ namespace CardboardXR.Demos.Workshop
                 },
                 settings,
                 new[] { new ToolRing.Tool("done", "check", "Done", ExitSketch) });
+
+            m_Ring.AddBar(k_DepthBar,
+                new[]
+                {
+                    new ToolRing.Tool("depthcancel", "close", "Cancel", CancelDepth),
+                    new ToolRing.Tool("through", "height", "Through all", ThroughAll),
+                    new ToolRing.Tool("depthdone", "check", "Done", CommitDepth),
+                });
+
+            m_Ring.AddBar(k_HoleBar,
+                new[]
+                {
+                    new ToolRing.Tool("smaller", "chevron_left", "Smaller", () => StepHole(-1)),
+                    new ToolRing.Tool("bigger", "chevron_right", "Bigger", () => StepHole(+1)),
+                },
+                new[] { new ToolRing.Tool("holedone", "check", "Done", () => SetFaceTool(FaceTool.None)) });
+
+            m_Ring.AddBar(k_ShellBar,
+                new[] { new ToolRing.Tool("shellcancel", "close", "Cancel", CancelShell) },
+                new[]
+                {
+                    new ToolRing.Tool("thinner", "chevron_left", "Thinner", () => StepWall(-1)),
+                    new ToolRing.Tool("thicker", "chevron_right", "Thicker", () => StepWall(+1)),
+                },
+                new[] { new ToolRing.Tool("shelldone", "check", "Done", CommitShell) });
         }
 
         // To the left of the ring and below it: a hint, then the selected part's numbers with -/+.
@@ -1296,8 +2281,10 @@ namespace CardboardXR.Demos.Workshop
             m_Ring.SetInteractable("undo", m_Document.CanUndo);
             m_Ring.SetInteractable("redo", m_Document.CanRedo);
             m_Ring.SetInteractable("sketch", placed);
-            m_Ring.SetInteractable("extrude", m_ClosedProfiles > 0);
-            m_Ring.SetInteractable("cut", m_ClosedProfiles > 0 && m_Document.Parts.Count > 0);
+            // With no sketch, in the part studio, Extrude picks a part's face and Cut drills a hole.
+            var faceFallback = !sketching && placed && m_Document.Parts.Count > 0;
+            m_Ring.SetInteractable("extrude", m_ClosedProfiles > 0 || faceFallback);
+            m_Ring.SetInteractable("cut", (m_ClosedProfiles > 0 && m_Document.Parts.Count > 0) || faceFallback);
             foreach (var id in new[] { "box", "cylinder", "sphere", "wedge" })
                 m_Ring.SetInteractable(id, placed);
             foreach (var id in new[] { "copy", "color", "delete" })
@@ -1308,14 +2295,42 @@ namespace CardboardXR.Demos.Workshop
             m_Ring.SetSelected("plane", m_PickingPlane);
             foreach (var id in new[] { "line", "rectangle", "circletool" })
                 m_Ring.SetInteractable(id, !m_PickingPlane);
-            m_Ring.SetSelected("line", m_Tool == SketchKind.Line);
-            m_Ring.SetSelected("rectangle", m_Tool == SketchKind.Rectangle);
-            m_Ring.SetSelected("circletool", m_Tool == SketchKind.Circle);
+            foreach (var id in new[] { "subtract", "shell", "drop" })
+                m_Ring.SetInteractable(id, part != null);
+            m_Ring.SetInteractable("pushpull", m_Document.Parts.Count > 0);
+            m_Ring.SetSelected("pushpull", m_FaceTool == FaceTool.PushPull);
+            m_Ring.SetSelected("place", m_FaceTool == FaceTool.Place);
+            m_Ring.SetInteractable("place", part != null);
+            m_Ring.SetSelected("hole", m_FaceTool == FaceTool.Hole);
+            m_Ring.SetInteractable("hole", m_Document.Parts.Count > 0);
+            m_Ring.SetSelected("extrude", m_FaceTool == FaceTool.ExtrudeFace);
+            m_Ring.SetLabel("smaller", $"Ø{CadUnits.Mm(Mathf.Max(1f, m_HoleMm - k_HoleStepMm))}");
+            m_Ring.SetLabel("bigger", $"Ø{CadUnits.Mm(m_HoleMm + k_HoleStepMm)}");
+            m_Ring.SetLabel("thinner", $"{CadUnits.Mm(Mathf.Max(k_MinWallMm, m_ShellWallMm - k_WallStepMm))} mm");
+            m_Ring.SetLabel("thicker", $"{CadUnits.Mm(Mathf.Min(k_MaxWallMm, m_ShellWallMm + k_WallStepMm))} mm");
+            foreach (var id in new[] { "centerrect", "polygon", "erase" })
+                m_Ring.SetInteractable(id, !m_PickingPlane);
+            m_Ring.SetInteractable("erase", !m_PickingPlane && m_Document.Sketch.Count > 0);
+            m_Ring.SetSelected("line", m_Tool == SketchTool.Line);
+            m_Ring.SetSelected("rectangle", m_Tool == SketchTool.Rectangle);
+            m_Ring.SetSelected("centerrect", m_Tool == SketchTool.CenterRectangle);
+            m_Ring.SetSelected("circletool", m_Tool == SketchTool.Circle);
+            m_Ring.SetSelected("polygon", m_Tool == SketchTool.Polygon);
+            m_Ring.SetSelected("erase", m_Tool == SketchTool.Erase);
+            m_Ring.SetLabel("polygon", SketchEntity.PolygonName(m_PolygonSides));
+            m_Ring.SetInteractable("through", m_DepthCut);
+            m_Ring.SetSelected("through", m_DepthCut && m_ThroughAll);
             m_Ring.SetLabel("grid", $"{CadUnits.Mm(CadSnap.GridMm)} mm");
             m_Ring.SetLabel("snap", CadSnap.Enabled ? "Snap on" : "Snap off");
             m_Ring.SetSelected("snap", CadSnap.Enabled);
 
-            if (sketching && m_PickingPlane)
+            if (m_DepthStage)
+                m_SelectedText.text = DepthLabel();
+            else if (m_ShellStage)
+                m_SelectedText.text = ShellLabel();
+            else if (m_FaceTool == FaceTool.Hole)
+                m_SelectedText.text = $"Hole Ø{CadUnits.Mm(m_HoleMm)} mm, through";
+            else if (sketching && m_PickingPlane)
                 m_SelectedText.text = "Sketch: choose where";
             else if (sketching)
                 m_SelectedText.text = plane.IsBench ? "Sketch on the bench" : "Sketch on a face";
@@ -1395,6 +2410,28 @@ namespace CardboardXR.Demos.Workshop
         {
             var moved = partStartMm + (handNowMm - handStartMm);
             return new Vector3(CadSnap.Length(moved.x), partStartMm.y, CadSnap.Length(moved.z));
+        }
+
+        // Hollows a box, cylinder or extruded shape, open at the top (FaceMath.TryShell for others).
+        public static bool TryShell(PartData part, float wallMm, out PartData shelled) =>
+            FaceMath.TryShell(part, wallMm, FaceMath.Bit(PartFace.Top), out shelled);
+
+        // The height (positionMm.y) that sets a part down: its bottom on the highest part under it (one
+        // it overlaps from above, seen from above), or on the bench.
+        public static float DropY(PartData part, IEnumerable<PartData> others)
+        {
+            var bounds = CutMath.BoundsMm(part);
+            var floor = 0f;
+            foreach (var other in others)
+            {
+                var o = CutMath.BoundsMm(other);
+                if (o.max.x <= bounds.min.x || o.min.x >= bounds.max.x || o.max.z <= bounds.min.z || o.min.z >= bounds.max.z)
+                    continue;
+                if (o.center.y >= bounds.center.y)
+                    continue; // above it
+                floor = Mathf.Max(floor, o.max.y);
+            }
+            return part.positionMm.y + floor - bounds.min.y;
         }
 
         // A spot for a new part: the bench's middle, or rings out from it, at least 40 mm from any

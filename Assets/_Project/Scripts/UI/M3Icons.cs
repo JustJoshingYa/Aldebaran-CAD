@@ -68,6 +68,15 @@ namespace CardboardXR.UI
             ["layers_clear"] = 0xe53c,
             ["content_cut"] = 0xe14e,
             ["place"] = 0xe55f,
+            ["crop_free"] = 0xe3c2,
+            ["hexagon"] = 0xeb39,
+            ["backspace"] = 0xe14a,
+            ["remove_circle_outline"] = 0xe15d,
+            ["border_outer"] = 0xe22f,
+            ["vertical_align_bottom"] = 0xe258,
+            ["height"] = 0xea16,
+            ["adjust"] = 0xe39e,
+            ["move_down"] = 0xeb61,
         };
 
         // The icon's character, for a TMP text set in the icon font; empty for an unknown name.
