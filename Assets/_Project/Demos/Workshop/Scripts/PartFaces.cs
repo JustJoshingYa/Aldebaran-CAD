@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using UnityEngine;
 
@@ -357,12 +358,64 @@ namespace CardboardXR.Demos.Workshop
         static readonly int s_BaseColor = Shader.PropertyToID("_BaseColor");
 
         readonly List<(LineRenderer line, Material material)> m_Lines = new();
+        readonly List<(MeshRenderer renderer, Mesh mesh, Material material)> m_Fills = new();
         Material m_LineMaterial;
+        Material m_FillMaterial;
         int m_Used;
+        int m_FillsUsed;
 
-        public void Init(Material lineMaterial) => m_LineMaterial = lineMaterial;
+        // fillMaterial: additive, double-sided, for see-through regions.
+        public void Init(Material lineMaterial, Material fillMaterial = null)
+        {
+            m_LineMaterial = lineMaterial;
+            m_FillMaterial = fillMaterial;
+        }
 
-        public void Begin() => m_Used = 0;
+        public void Begin()
+        {
+            m_Used = 0;
+            m_FillsUsed = 0;
+        }
+
+        // A filled outline; additive, so dim colours look see-through.
+        public void AddFill(IReadOnlyList<Vector2> outline, Func<Vector2, Vector3> toBenchMm, Color color)
+        {
+            if (m_FillMaterial == null)
+                return;
+            var count = outline.Count;
+            if (count > 1 && (outline[0] - outline[count - 1]).sqrMagnitude < 1e-6f)
+                count--;
+            var corners = new List<Vector2>(count);
+            for (var i = 0; i < count; i++)
+                corners.Add(outline[i]);
+            var triangles = SketchMath.Triangulate(corners);
+            if (triangles.Count == 0)
+                return;
+            if (m_FillsUsed == m_Fills.Count)
+            {
+                var go = new GameObject("Region Fill");
+                go.transform.SetParent(transform, false);
+                var mesh = new Mesh { name = "Region Fill" };
+                mesh.MarkDynamic();
+                go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                var renderer = go.AddComponent<MeshRenderer>();
+                var material = new Material(m_FillMaterial) { mainTexture = null };
+                renderer.sharedMaterial = material;
+                renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                renderer.receiveShadows = false;
+                m_Fills.Add((renderer, mesh, material));
+            }
+            var (fill, fillMesh, fillMaterial) = m_Fills[m_FillsUsed++];
+            var vertices = new Vector3[count];
+            for (var i = 0; i < count; i++)
+                vertices[i] = toBenchMm(corners[i]) * CadUnits.MetresPerMm;
+            fillMesh.Clear();
+            fillMesh.vertices = vertices;
+            fillMesh.SetTriangles(triangles, 0);
+            fillMesh.RecalculateBounds();
+            fillMaterial.SetColor(s_BaseColor, color);
+            fill.enabled = true;
+        }
 
         public void Add(PartData data, PartFace face, Color color, float widthMm = 1.5f) =>
             AddLoop(FaceMath.Outline(data, face), color, widthMm);
@@ -396,6 +449,8 @@ namespace CardboardXR.Demos.Workshop
         {
             for (var i = m_Used; i < m_Lines.Count; i++)
                 m_Lines[i].line.enabled = false;
+            for (var i = m_FillsUsed; i < m_Fills.Count; i++)
+                m_Fills[i].renderer.enabled = false;
         }
     }
 }

@@ -38,6 +38,15 @@ decode viewer QR codes. Licensed under the Apache License 2.0.
 - Package SHA-256: `7d39234d668e558b3d374d18116ed57021d7c0df482801f1e1db4f1db9314ec3`
 - `zxing.dll` SHA-256: `f3b823b6fd6492525a7547989056883def5d43be1e12c4f63fa54df73e3c5cfc`
 
+## MoonSharp
+
+`Assets/Plugins/MoonSharp/MoonSharp.Interpreter.dll` is MoonSharp 2.0.0 (https://www.moonsharp.org/),
+the `lib/net40-client` build from the NuGet package `MoonSharp` 2.0.0, unmodified. Runs the
+Workshop's Lua plugins. Copyright (c) 2014-2016 Marco Mastropaolo. Licensed under the MIT License.
+
+- Package SHA-256: `6be871a1c30b36503900737d0b2c5c769942286a6e865d96a2a6912ca45ae060`
+- `MoonSharp.Interpreter.dll` SHA-256: `1db76110f21698639f55d28e21bddb536c0c497ceb741dee49fedcca9bcd1588`
+
 ## BlazeHand models
 
 `Assets/_Project/Hands/Models/hand_detector.onnx` and `hand_landmarks_detector.onnx` come from

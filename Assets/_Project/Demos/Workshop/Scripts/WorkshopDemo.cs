@@ -111,6 +111,7 @@ namespace CardboardXR.Demos.Workshop
         const string k_DepthBar = "Depth";
         const string k_ShellBar = "Shell";
         const string k_HoleBar = "Hole";
+        const string k_PluginBar = "Plugins";
         const float k_HoleStepMm = 0.5f;
         // Shell's first wall, its steps and limits, and the most Extrude or Cut goes, in mm.
         const float k_WallMm = 2f;
@@ -271,6 +272,11 @@ namespace CardboardXR.Demos.Workshop
         RectTransform m_Panel;
         TMP_Text m_Hint;
         TMP_Text m_SessionText;
+        readonly PluginStore m_PluginStore = new PluginStore();
+        readonly Dictionary<string, LuaPlugin> m_LoadedPlugins = new Dictionary<string, LuaPlugin>();
+        TouchScreenKeyboard m_Keyboard;
+        bool m_RemovingPlugins;
+        bool m_Installing;
         TMP_Text m_SelectedText;
         string m_Message;
         float m_MessageUntil;
@@ -335,7 +341,7 @@ namespace CardboardXR.Demos.Workshop
 
             m_Faces = new GameObject("Face Highlights").AddComponent<FaceHighlights>();
             m_Faces.transform.SetParent(m_PartsRoot, false);
-            m_Faces.Init(m_LineMaterial);
+            m_Faces.Init(m_LineMaterial, m_GridMaterial);
 
             m_DepthText = new GameObject("Depth Label").AddComponent<TextMeshPro>();
             m_DepthText.transform.SetParent(transform, false);
@@ -357,6 +363,8 @@ namespace CardboardXR.Demos.Workshop
             m_Ring.transform.SetParent(transform, false);
             m_Ring.Init(head, m_GridMaterial);
             BuildBars();
+            LoadPlugins();
+            BuildPluginBar();
             m_Ring.Show(k_PartBar);
 
             BuildPanel();
@@ -1156,10 +1164,14 @@ namespace CardboardXR.Demos.Workshop
                     loop.Add(plane.ToBench(p, 0.6f));
                 return loop;
             }
+            void Fill(int index, Color color) =>
+                m_Faces.AddFill(SketchMath.ProfileOutline(m_StageProfiles[index]), p => plane.ToBench(p, 0.4f), color);
             foreach (var index in m_DepthProfiles)
             {
-                if (index < m_StageProfiles.Count)
-                    m_Faces.AddLoop(ProfileLoop(index), picked, 2.5f);
+                if (index >= m_StageProfiles.Count)
+                    continue;
+                m_Faces.AddLoop(ProfileLoop(index), picked, 2.5f);
+                Fill(index, new Color(0.06f, 0.22f, 0.1f));
             }
             foreach (var (part, face) in m_DepthFaces)
             {
@@ -1168,7 +1180,10 @@ namespace CardboardXR.Demos.Workshop
             }
             DrawDepthArrow();
             if (m_HoverProfile >= 0)
+            {
                 m_Faces.AddLoop(ProfileLoop(m_HoverProfile), hover);
+                Fill(m_HoverProfile, new Color(0.08f, 0.24f, 0.3f));
+            }
             else if (m_HoverStageFace)
                 m_Faces.Add(m_HoverStagePart.Data, m_HoverStageFaceKind,
                     FaceMath.CanExtrude(m_HoverStagePart.Data, m_HoverStageFaceKind) ? hover : new Color(1f, 0.35f, 0.3f));
@@ -2152,6 +2167,7 @@ namespace CardboardXR.Demos.Workshop
             if (m_Input == null)
                 return;
             UpdateSessionText();
+            UpdateKeyboard();
             if (m_Dragged == null && !m_SketchPinch && !m_InGrace && !m_HandleDrag && !m_DepthDragging && !m_FaceDrag)
                 m_Hand = m_Input.PrimaryHand;
             var tracking = HandTracking();
@@ -2307,6 +2323,167 @@ namespace CardboardXR.Demos.Workshop
             m_MessageUntil = Time.unscaledTime + seconds;
         }
 
+        // ---------- plugins ----------
+
+        void LoadPlugins()
+        {
+            m_PluginStore.Load();
+            foreach (var info in m_PluginStore.Plugins)
+            {
+                if (info.enabled)
+                    LoadPlugin(info);
+            }
+        }
+
+        bool LoadPlugin(PluginInfo info)
+        {
+            var plugin = LuaPlugin.Load(info.id, m_PluginStore.ReadCode(info), m_Document, text => Show(text), out var error);
+            if (plugin == null)
+            {
+                Debug.LogWarning($"[Workshop] Plugin failed to load: {error}");
+                Show(error, 6f);
+                return false;
+            }
+            m_LoadedPlugins[info.id] = plugin;
+            return true;
+        }
+
+        void BuildPluginBar()
+        {
+            var wasShown = m_Ring.CurrentBar == k_PluginBar;
+            m_Ring.RemoveBar(k_PluginBar);
+            var groups = new List<ToolRing.Tool[]>
+            {
+                new[]
+                {
+                    new ToolRing.Tool("pluginsback", "arrow_back", "Back", () => m_Ring.Show(k_PartBar)),
+                    new ToolRing.Tool("pluginadd", "add", "Add", AddPlugin),
+                    new ToolRing.Tool("pluginremove", "delete", "Remove", () =>
+                    {
+                        m_RemovingPlugins = !m_RemovingPlugins;
+                        m_Ring.SetSelected("pluginremove", m_RemovingPlugins);
+                        Show(m_RemovingPlugins ? "Tap a plugin to remove it" : "Tap a plugin to turn it on or off");
+                    }),
+                },
+            };
+            var installed = new List<ToolRing.Tool>();
+            var tools = new List<ToolRing.Tool>();
+            foreach (var info in m_PluginStore.Plugins)
+            {
+                var entry = info;
+                installed.Add(new ToolRing.Tool("plugin:" + entry.id, entry.enabled ? "extension" : "extension_off", entry.name,
+                    () => PluginTapped(entry)));
+                if (!entry.enabled || !m_LoadedPlugins.TryGetValue(entry.id, out var plugin))
+                    continue;
+                for (var i = 0; i < plugin.Tools.Count; i++)
+                {
+                    var index = i;
+                    var tool = plugin.Tools[i];
+                    var icon = M3Icons.Codepoints.ContainsKey(tool.Icon ?? "") ? tool.Icon : "extension";
+                    tools.Add(new ToolRing.Tool($"plugintool:{entry.id}:{i}", icon, tool.Label, () => RunPluginTool(plugin, index)));
+                }
+            }
+            if (installed.Count > 0)
+                groups.Add(installed.ToArray());
+            if (tools.Count > 0)
+                groups.Add(tools.ToArray());
+            m_Ring.AddBar(k_PluginBar, groups.ToArray());
+            foreach (var info in m_PluginStore.Plugins)
+                m_Ring.SetSelected("plugin:" + info.id, info.enabled);
+            m_Ring.SetSelected("pluginremove", m_RemovingPlugins);
+            if (wasShown)
+                m_Ring.Show(k_PluginBar);
+        }
+
+        void PluginTapped(PluginInfo info)
+        {
+            if (m_RemovingPlugins)
+            {
+                m_PluginStore.Remove(info);
+                m_LoadedPlugins.Remove(info.id);
+                m_RemovingPlugins = false;
+                Show($"Removed {info.name}");
+            }
+            else
+            {
+                info.enabled = !info.enabled;
+                if (info.enabled && !LoadPlugin(info))
+                    info.enabled = false;
+                else if (!info.enabled)
+                    m_LoadedPlugins.Remove(info.id);
+                m_PluginStore.Save();
+                Show(info.enabled ? $"{info.name} on" : $"{info.name} off");
+            }
+            BuildPluginBar();
+        }
+
+        void RunPluginTool(LuaPlugin plugin, int index)
+        {
+            if (!plugin.RunTool(index, out var error) && error != null)
+            {
+                Debug.LogWarning($"[Workshop] Plugin error: {error}");
+                Show(error, 6f);
+            }
+            m_Dirty = true;
+        }
+
+        // Code or link: keyboard where supported, else clipboard.
+        void AddPlugin()
+        {
+            if (m_Installing)
+                return;
+            if (TouchScreenKeyboard.isSupported)
+            {
+                m_Keyboard = TouchScreenKeyboard.Open("", TouchScreenKeyboardType.Default, false, false, false, false, "Plugin code or link");
+                return;
+            }
+            var url = PluginStore.Resolve(GUIUtility.systemCopyBuffer);
+            if (url != null)
+                StartCoroutine(InstallPlugin(url));
+            else
+                Show("Copy a plugin code or https:// link, then tap Add");
+        }
+
+        void UpdateKeyboard()
+        {
+            if (m_Keyboard == null || m_Keyboard.status == TouchScreenKeyboard.Status.Visible)
+                return;
+            var done = m_Keyboard.status == TouchScreenKeyboard.Status.Done;
+            var url = PluginStore.Resolve(m_Keyboard.text);
+            m_Keyboard = null;
+            if (done && url != null)
+                StartCoroutine(InstallPlugin(url));
+            else if (done)
+                Show("That isn't a plugin code or https:// link");
+        }
+
+        System.Collections.IEnumerator InstallPlugin(string url)
+        {
+            m_Installing = true;
+            Show("Downloading plugin…", 20f);
+            string code = null, error = null;
+            yield return PluginStore.Download(url, (c, e) => { code = c; error = e; });
+            m_Installing = false;
+            if (error != null)
+            {
+                Show(error, 6f);
+                yield break;
+            }
+            var id = PluginStore.IdFor(url.Trim());
+            var plugin = LuaPlugin.Load(id, code, m_Document, text => Show(text), out error);
+            if (plugin == null)
+            {
+                Show($"Not installed: {error}", 8f);
+                yield break;
+            }
+            var info = m_PluginStore.Add(url.Trim(), plugin.Name, code);
+            m_LoadedPlugins[info.id] = plugin;
+            m_RemovingPlugins = false;
+            BuildPluginBar();
+            m_Ring.Show(k_PluginBar);
+            Show($"Added {plugin.Name}: {plugin.Tools.Count} tool(s)");
+        }
+
         // ---------- commands ----------
 
         void Add(PartShape shape)
@@ -2416,6 +2593,7 @@ namespace CardboardXR.Demos.Workshop
                     settings[1],
                     new ToolRing.Tool("bench", "open_with", "Bench", MoveBench),
                     new ToolRing.Tool("export", "file_download", "Export", Export),
+                    new ToolRing.Tool("plugins", "extension", "Plugins", () => m_Ring.Show(k_PluginBar)),
                 });
 
             m_Ring.AddBar(k_SketchBar,

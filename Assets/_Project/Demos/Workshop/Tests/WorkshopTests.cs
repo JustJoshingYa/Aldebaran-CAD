@@ -809,5 +809,74 @@ namespace CardboardXR.Demos.Workshop.Tests
             Assert.That(WorkshopMath.RayToLinePlane(Vector3.zero, Vector3.up, new Vector3(0f, 500f, 0f), viewer, down, out _), Is.False,
                 "the viewer right on the line");
         }
+
+        [Test]
+        public void PluginRegistersToolsAndName()
+        {
+            var plugin = LuaPlugin.Load("p", "name = 'Gears'; tool('Stack', 'layers', function() end); tool('Plain', function() end)", null, null, out var error);
+            Assert.That(error, Is.Null);
+            Assert.That(plugin.Name, Is.EqualTo("Gears"));
+            Assert.That(plugin.Tools.Count, Is.EqualTo(2));
+            Assert.That(plugin.Tools[0].Icon, Is.EqualTo("layers"));
+            Assert.That(plugin.Tools[1].Icon, Is.EqualTo("extension"));
+        }
+
+        [Test]
+        public void PluginRunawayLoopIsStopped()
+        {
+            Assert.That(LuaPlugin.Load("p", "while true do end", null, null, out var error), Is.Null);
+            StringAssert.Contains("too long", error);
+        }
+
+        [Test]
+        public void PluginHasNoFileOrProcessAccess()
+        {
+            var plugin = LuaPlugin.Load("p", "assert(io == nil and load == nil and (os == nil or os.execute == nil))", null, null, out var error);
+            Assert.That(plugin, Is.Not.Null, error);
+        }
+
+        [Test]
+        public void PluginCannotChangeModelWhileLoading()
+        {
+            Assert.That(LuaPlugin.Load("p", "cad.add{shape='box'}", null, null, out var error), Is.Null);
+            StringAssert.Contains("inside a tool", error);
+        }
+
+        [Test]
+        public void PluginIdsAreStableAndSafe()
+        {
+            var id = PluginStore.IdFor("https://example.com/my plugins/gear.lua");
+            Assert.That(id, Is.EqualTo(PluginStore.IdFor("https://example.com/my plugins/gear.lua")));
+            Assert.That(id, Does.Match("^gear-[0-9a-f]{6}$"));
+            Assert.That(PluginStore.IsValidUrl("http://example.com/a.lua"), Is.False);
+            Assert.That(PluginStore.IsValidUrl("https://example.com/a.lua"), Is.True);
+        }
+
+        [Test]
+        public void PluginCodesResolveToTheServer()
+        {
+            Assert.That(PluginStore.Resolve("k7q-f9x"), Is.EqualTo(PluginStore.k_CodeUrl + "K7QF9X"));
+            Assert.That(PluginStore.NormalizeCode("oil-123"), Is.EqualTo("011123"));
+            Assert.That(PluginStore.Resolve("https://example.com/a.lua"), Is.EqualTo("https://example.com/a.lua"));
+            Assert.That(PluginStore.Resolve("abc"), Is.Null, "too short");
+            Assert.That(PluginStore.Resolve("ABCU12"), Is.Null, "U isn't in the alphabet");
+        }
+
+        [Test]
+        public void TriangulateCoversConcaveOutlines()
+        {
+            // An L shape, clockwise, closed.
+            var outline = new[]
+            {
+                new Vector2(0, 0), new Vector2(0, 20), new Vector2(10, 20), new Vector2(10, 10),
+                new Vector2(20, 10), new Vector2(20, 0),
+            };
+            var triangles = SketchMath.Triangulate(outline);
+            Assert.That(triangles.Count, Is.EqualTo(12), "6 corners make 4 triangles");
+            var area = 0f;
+            for (var i = 0; i < triangles.Count; i += 3)
+                area += SketchMath.SignedArea(new[] { outline[triangles[i]], outline[triangles[i + 1]], outline[triangles[i + 2]] });
+            Assert.That(area, Is.EqualTo(300f).Within(1e-3f), "fills the L exactly, all counter-clockwise");
+        }
     }
 }

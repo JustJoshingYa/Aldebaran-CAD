@@ -77,6 +77,10 @@ namespace CardboardXR.UI
             ["height"] = 0xea16,
             ["adjust"] = 0xe39e,
             ["move_down"] = 0xeb61,
+            ["extension"] = 0xe87b,
+            ["add"] = 0xe145,
+            ["arrow_back"] = 0xe5c4,
+            ["extension_off"] = 0xe4f5,
         };
 
         // The icon's character, for a TMP text set in the icon font; empty for an unknown name.

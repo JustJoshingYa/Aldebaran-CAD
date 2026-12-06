@@ -130,6 +130,21 @@ namespace CardboardXR.Demos.Workshop
             m_Bars[name] = bar;
         }
 
+        public void RemoveBar(string name)
+        {
+            if (!m_Bars.TryGetValue(name, out var bar))
+                return;
+            foreach (var list in m_Tools.Values)
+                list.RemoveAll(button => button == null || button.transform.IsChildOf(bar.Root.transform));
+            if (m_Current == bar)
+            {
+                m_Current = null;
+                CurrentBar = null;
+            }
+            m_Bars.Remove(name);
+            Destroy(bar.Root);
+        }
+
         public void Show(string name)
         {
             if (!m_Bars.TryGetValue(name, out var bar) || bar == m_Current)
