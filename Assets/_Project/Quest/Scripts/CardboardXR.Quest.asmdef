@@ -1,0 +1,25 @@
+{
+    "name": "CardboardXR.Quest",
+    "rootNamespace": "CardboardXR.Quest",
+    "references": [
+        "CardboardXR.Demos",
+        "CardboardXR.Demos.Workshop",
+        "CardboardXR.Hands",
+        "CardboardXR.Interaction",
+        "CardboardXR.Stereo",
+        "Unity.InputSystem",
+        "Unity.XR.Hands",
+        "Unity.XR.ARFoundation",
+        "Unity.XR.ARSubsystems",
+        "Unity.XR.CoreUtils"
+    ],
+    "includePlatforms": [],
+    "excludePlatforms": [],
+    "allowUnsafeCode": false,
+    "overrideReferences": false,
+    "precompiledReferences": [],
+    "autoReferenced": true,
+    "defineConstraints": [],
+    "versionDefines": [],
+    "noEngineReferences": false
+}

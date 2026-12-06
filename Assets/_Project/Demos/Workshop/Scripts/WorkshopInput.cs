@@ -39,8 +39,8 @@ namespace CardboardXR.Demos.Workshop
     // The Workshop's input, the same on every device, so the CAD code doesn't depend on any one of
     // them: rays to point with, a select that clicks, places and drags, a place to grab from, a few
     // buttons, a dial (a thumbstick, or the mouse wheel) to change numbers with, and haptics. Each
-    // device has its own (CoreInput for the Cardboard and the editor; a Quest one to come), made by
-    // Create. Devices click UI buttons themselves, as each has its own way, and pass the Workshop
+    // device has its own: CoreInput for the Cardboard and the editor, made by Create, and QuestInput
+    // (CardboardXR.Quest), which the Quest's host makes. Devices click UI buttons themselves, as each has its own way, and pass the Workshop
     // only selects that didn't land on one.
     public abstract class WorkshopInput : MonoBehaviour
     {
@@ -89,6 +89,38 @@ namespace CardboardXR.Demos.Workshop
 
         // Hands everything back to the device's defaults, on leaving the Workshop.
         public abstract void Release();
+
+        // The pointer the user is using now, which the Workshop follows between selects: on the Quest,
+        // the controller (or hand) that last pulled its trigger or moved its stick.
+        public virtual Hand PrimaryHand => Hand.Right;
+
+        // Where the bench goes when a select with no bench yet points along ray: on a table the
+        // device found there, facing the user. False to leave it to Core's placer (on the phone), or
+        // when there's nothing to put it on.
+        public virtual bool TryFindBenchSpot(Ray ray, out Pose pose)
+        {
+            pose = default;
+            return false;
+        }
+
+        // Where ray meets a level surface at height y, within maxDistance, turned to face from there
+        // towards head.
+        public static bool SpotOnLevel(Ray ray, float y, Vector3 head, float maxDistance, out Pose pose)
+        {
+            pose = default;
+            if (!WorkshopMath.RayToPlane(ray.origin, ray.direction, y, maxDistance, out var distance))
+                return false;
+            var point = ray.GetPoint(distance);
+            pose = new Pose(point, FacingFrom(point, head));
+            return true;
+        }
+
+        // Level, with +Z from point towards head.
+        public static Quaternion FacingFrom(Vector3 point, Vector3 head)
+        {
+            var toUser = Vector3.ProjectOnPlane(head - point, Vector3.up);
+            return toUser.sqrMagnitude > 1e-6f ? Quaternion.LookRotation(toUser.normalized) : Quaternion.identity;
+        }
 
         // For the hint: what the user points and clicks with, such as "hand" or "controller".
         public virtual string PointerName => "hand";

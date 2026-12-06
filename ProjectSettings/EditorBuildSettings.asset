@@ -6,11 +6,8 @@ EditorBuildSettings:
   serializedVersion: 2
   m_Scenes:
   - enabled: 1
-    path: Assets/_Project/Scenes/Core.unity
-    guid: cfbd819f4496b4d17b2f3ae54858952c
-  - enabled: 1
-    path: Assets/_Project/Demos/Lobby/Lobby.unity
-    guid: 56aa8c672472d474f8cc398e15a1106d
+    path: Assets/_Project/Quest/Quest.unity
+    guid: e6c3d2a4cf53c504ab81d83c2fc035f9
   - enabled: 1
     path: Assets/_Project/Demos/Workshop/Workshop.unity
     guid: 559732b4919903a41a3a83ee0e6517c1
@@ -21,3 +18,4 @@ EditorBuildSettings:
     com.unity.input.settings.actions: {fileID: -944628639613478452, guid: 052faaac586de48259a63d0c4782560b, type: 3}
     com.unity.xr.arfoundation.simulation_settings: {fileID: 11400000, guid: 56c792465b3d84dd882830eda1ddfaae, type: 2}
     com.unity.xr.management.loader_settings: {fileID: 11400000, guid: adcad94290c6d454395df3b065b2568e, type: 2}
+    com.unity.xr.openxr.settings4: {fileID: 11400000, guid: 17723a644d8fbf54aa2324c4c8118507, type: 2}

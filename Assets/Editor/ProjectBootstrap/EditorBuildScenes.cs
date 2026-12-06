@@ -14,6 +14,8 @@ namespace ProjectBootstrap
     // every demo failed to load and nothing happened when one was picked.
     //   - Building from the window: rebuilds Core and the demo scenes as the script does
     //     (StereoBuilder.BuildScenes), saves the full list into the project's scene list, then builds.
+    //   - For the Meta Quest (CardboardXR > Platform > Meta Quest, see QuestSetup) the build is
+    //     Quest.unity and the Workshop instead.
     //   - Entering Play mode: adds any of Core, the lobby or the catalog's demos missing from the list.
     [InitializeOnLoad]
     static class EditorBuildScenes
@@ -63,6 +65,11 @@ namespace ProjectBootstrap
                 if (setup.Length > 0)
                     EditorSceneManager.RestoreSceneManagerSetup(setup);
             }
+
+            // The Quest's build is its own scene and the Workshop (QuestSetup), made after the demo
+            // scenes are, so the Workshop's is current.
+            if (options.target == BuildTarget.Android && QuestSetup.IsQuest)
+                scenes = QuestSetup.BuildScenes();
 
             Sync(scenes, replace: true);
             options.scenes = scenes;

@@ -165,6 +165,14 @@ namespace CardboardXR.Demos.Workshop
             m_RumbleUntil = Time.unscaledTime + seconds;
         }
 
+        // On the phone Core's placer finds the table. The editor has no AR to find one with: the bench
+        // goes where the pointer meets a pretend table, 45 cm below the eyes.
+        public override bool TryFindBenchSpot(Ray ray, out Pose pose)
+        {
+            pose = default;
+            return Application.isEditor && SpotOnLevel(ray, Head.position.y - 0.45f, Head.position, 3f, out pose);
+        }
+
         public override void SetRayEnd(Hand hand, float? distance) => m_Pointer.SetEnd(distance);
 
         public override void SetPressed(Hand hand, bool pressed) => m_Pointer.Pressed = pressed;

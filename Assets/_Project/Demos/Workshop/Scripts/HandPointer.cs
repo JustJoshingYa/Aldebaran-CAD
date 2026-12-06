@@ -241,8 +241,6 @@ namespace CardboardXR.Demos.Workshop
         // Within this of the head's middle (meters) the hand keeps the side it was on.
         const float k_SideDeadZone = 0.04f;
 
-        // From a shoulder guessed from the head, through the palm, starting at the palm. side: +1 for
-        // the right shoulder, -1 for the left, kept while the palm is near the head's middle.
         // Which target (by its middle) a ray snaps to: the nearest in angle within stickDegrees, or
         // within unstickDegrees for the one it's already on (stuckIndex), so it doesn't flick off at
         // the edge. -1 for none.
@@ -261,6 +259,8 @@ namespace CardboardXR.Demos.Workshop
             return best;
         }
 
+        // From a shoulder guessed from the head, through the palm, starting at the palm. side: +1 for
+        // the right shoulder, -1 for the left, kept while the palm is near the head's middle.
         public static Ray ArmRay(Transform head, Vector3 palm, ref float side) =>
             ArmRay(head.position, head.forward, palm, ref side);
 

@@ -21,6 +21,10 @@ namespace ProjectBootstrap
             "com.unity.xr.hands@1.9.0",
             "com.unity.inputsystem@1.20.1",
             "com.unity.ai.inference@2.6.1",
+            // For the Quest (QuestSetup): OpenXR, and Unity's Meta provider for AR Foundation
+            // (passthrough, planes), the release that goes with AR Foundation 6.6 and later.
+            "com.unity.xr.openxr@1.19.0",
+            "com.unity.xr.meta-openxr@2.7.0",
         };
 
         // Optionally drop packages in the same resolution pass (e.g. a template default you don't want).

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using CardboardXR.Hands;
+using CardboardXR.Stereo;
 using CardboardXR.UI;
 using TMPro;
 using UnityEngine;
@@ -77,7 +78,9 @@ namespace CardboardXR.Demos.Workshop
         [SerializeField] Material m_LineMaterial;
         [SerializeField] Material m_GridMaterial;
 
-        CoreServices m_Core;
+        // Core's placer, which puts the bench on a table on the phone; null on the Quest, where the
+        // input finds the table (WorkshopInput.TryFindBenchSpot).
+        AnchorPlacer m_Placer;
         Transform m_Bench;
         Transform m_PartsRoot;
         CadDocument m_Document;
@@ -108,8 +111,11 @@ namespace CardboardXR.Demos.Workshop
         float m_DialLastStep;
         readonly Dictionary<Field, TMP_Text> m_FieldLabels = new();
         Field m_TurnField;
-        // The bench's stand-in anchor in the editor, which has no AR to place it with.
-        GameObject m_EditorAnchor;
+        // The bench's own anchor, when the input placed it rather than Core's placer.
+        GameObject m_OwnAnchor;
+        // The pointer the Workshop follows: the one that began the select in progress, or else the
+        // one the user last used (WorkshopInput.PrimaryHand).
+        Hand m_Hand = Hand.Right;
         // Drawing, like a mouse: the first click places the entity's origin (a line's start, a
         // rectangle's corner, a circle's centre) and the next finishes it; or press, drag and let go.
         bool m_HasOrigin;
@@ -150,11 +156,27 @@ namespace CardboardXR.Demos.Workshop
             public Func<float> Step;
         }
 
-        public override void OnDemoEnter(CoreServices core)
+        // What the pointers' rays are drawn with, for a device's input to use.
+        public Material LineMaterial => m_LineMaterial;
+
+        // On the phone (and in the editor), in Core.
+        public override void OnDemoEnter(CoreServices core) =>
+            Begin(WorkshopInput.Create(core, transform, m_LineMaterial), core.Placer);
+
+        public override void OnDemoExit(CoreServices core) => End();
+
+        // Starts the Workshop with a device's input, and Core's placer on the phone (null where the
+        // input finds tables itself). The Quest's host calls this directly, as it has no Core.
+        public void Begin(WorkshopInput input, AnchorPlacer placer)
         {
-            m_Core = core;
-            core.Placer.ObjectPrefab = m_BenchPrefab;
-            core.Placer.Placed += OnPlaced;
+            m_Input = input;
+            m_Placer = placer;
+            if (m_Placer != null)
+            {
+                m_Placer.ObjectPrefab = m_BenchPrefab;
+                m_Placer.Placed += OnPlaced;
+            }
+            var head = input.Head;
 
             // The parts live here until the bench is placed, and while it's being moved.
             m_PartsRoot = new GameObject("Workshop Parts").transform;
@@ -167,22 +189,21 @@ namespace CardboardXR.Demos.Workshop
 
             m_Selection = new GameObject("Selection").AddComponent<SelectionView>();
             m_Selection.transform.SetParent(transform, false);
-            m_Selection.Init(core.Head, m_LineMaterial);
+            m_Selection.Init(head, m_LineMaterial);
 
             m_SketchView = new GameObject("Sketch").AddComponent<SketchView>();
             m_SketchView.transform.SetParent(m_PartsRoot, false);
-            m_SketchView.Init(core.Head, m_LineMaterial);
+            m_SketchView.Init(head, m_LineMaterial);
             // A grid on the plane being sketched on, when that's a part's top rather than the bench.
             m_SketchPlane = WorkshopBench.BuildPlate(m_PartsRoot, m_GridMaterial);
             m_SketchPlane.name = "Sketch Plane";
             m_SketchPlane.SetActive(false);
 
-            m_Input = WorkshopInput.Create(core, transform, m_LineMaterial);
             m_Input.Handler = this;
 
             m_Ring = new GameObject("Tool Ring").AddComponent<ToolRing>();
             m_Ring.transform.SetParent(transform, false);
-            m_Ring.Init(core.Head, m_GridMaterial);
+            m_Ring.Init(head, m_GridMaterial);
             BuildBars();
             m_Ring.Show(k_PartBar);
 
@@ -191,9 +212,12 @@ namespace CardboardXR.Demos.Workshop
             Debug.Log("[Workshop] Ready: look at a table and pinch to place the workbench");
         }
 
-        public override void OnDemoExit(CoreServices core)
+        public void End()
         {
-            core.Placer.Placed -= OnPlaced;
+            if (m_Input == null)
+                return;
+            if (m_Placer != null)
+                m_Placer.Placed -= OnPlaced;
             // Core's pointer goes back to the gaze for the next scene.
             EndDialChange();
             m_Input.Release();
@@ -208,14 +232,15 @@ namespace CardboardXR.Demos.Workshop
             // Placer lifts objects by half their height; the bench lies flat on the surface.
             placed.transform.localPosition = Vector3.zero;
             m_Bench = placed.transform;
-            m_Core.Placer.ObjectPrefab = null;
+            if (m_Placer != null)
+                m_Placer.ObjectPrefab = null;
             WorkshopBench.BuildPlate(m_Bench, m_GridMaterial);
             // The bench's +Z faces the user; turned half a turn, a part's front (-Z) faces them.
             m_PartsRoot.SetParent(m_Bench, false);
             m_PartsRoot.SetLocalPositionAndRotation(Vector3.zero, Quaternion.Euler(0f, 180f, 0f));
             m_PartsRoot.localScale = Vector3.one;
             m_PartsRoot.gameObject.SetActive(true);
-            Debug.Log($"[Workshop] Bench placed {Vector3.Distance(m_Core.Head.position, m_Bench.position):F2} m away");
+            Debug.Log($"[Workshop] Bench placed {Vector3.Distance(m_Input.Head.position, m_Bench.position):F2} m away");
             m_Dirty = true;
         }
 
@@ -227,12 +252,15 @@ namespace CardboardXR.Demos.Workshop
             ExitSketch();
             m_PartsRoot.SetParent(transform, true);
             m_PartsRoot.gameObject.SetActive(false);
-            m_Core.Placer.RemoveAll();
-            if (m_EditorAnchor != null)
-                Destroy(m_EditorAnchor);
-            m_EditorAnchor = null;
+            if (m_OwnAnchor != null)
+                Destroy(m_OwnAnchor);
+            m_OwnAnchor = null;
             m_Bench = null;
-            m_Core.Placer.ObjectPrefab = m_BenchPrefab;
+            if (m_Placer != null)
+            {
+                m_Placer.RemoveAll();
+                m_Placer.ObjectPrefab = m_BenchPrefab;
+            }
             Debug.Log("[Workshop] Bench taken down to move it");
             m_Dirty = true;
         }
@@ -247,8 +275,12 @@ namespace CardboardXR.Demos.Workshop
         // pinches go on to Core's Placer.
         public bool TryBeginSelect(Hand hand, GameObject gazeTarget)
         {
+            // A second pointer doesn't take over a select the first is in the middle of.
+            if (hand != m_Hand && (m_Dragged != null || m_SketchPinch || m_InGrace))
+                return false;
+            m_Hand = hand;
             if (m_Bench == null)
-                return Application.isEditor && TryPlaceEditorBench(PointerRay());
+                return m_Input.TryFindBenchSpot(PointerRay(), out var spot) && PlaceOwnBench(spot);
             EndDialChange();
             if (m_InGrace)
             {
@@ -313,7 +345,7 @@ namespace CardboardXR.Demos.Workshop
         {
             m_InGrace = false;
             SketchRelease();
-            m_Input.SetPressed(Hand.Right, false);
+            m_Input.SetPressed(m_Hand, false);
             if (m_Dragged == null)
                 return;
             var part = m_Dragged;
@@ -328,7 +360,7 @@ namespace CardboardXR.Demos.Workshop
         void BeginDrag(CadPart part, Vector3 hand)
         {
             EndDialChange();
-            m_Input.SetPressed(Hand.Right, true);
+            m_Input.SetPressed(m_Hand, true);
             m_Document.Select(part);
             m_Document.BeginChange();
             m_Dragged = part;
@@ -351,7 +383,7 @@ namespace CardboardXR.Demos.Workshop
             m_Dragged = part;
             m_RayDrag = true;
             m_Selection.Dragging = true;
-            m_Input.SetPressed(Hand.Right, true);
+            m_Input.SetPressed(m_Hand, true);
             m_DragStartHandMm = hit;
             m_DragStartPartMm = part.Data.positionMm;
         }
@@ -372,7 +404,7 @@ namespace CardboardXR.Demos.Workshop
                 }
                 return;
             }
-            if (m_Dragged == null || !tracking || !m_Input.TryGetGrip(Hand.Right, out var grip))
+            if (m_Dragged == null || !tracking || !m_Input.TryGetGrip(m_Hand, out var grip))
                 return;
             var hand = m_Smoothing.Filter(grip, Time.unscaledTimeAsDouble);
             var jump = Vector3.Distance(hand, m_LastHand);
@@ -465,7 +497,7 @@ namespace CardboardXR.Demos.Workshop
             var o = m_Candidate.originMm;
             Debug.Log($"[Workshop] Sketching on {m_CandidateName}, origin at {CadUnits.Mm(o.x)}, {CadUnits.Mm(o.y)}, {CadUnits.Mm(o.z)} mm");
             Show($"Sketching on {m_CandidateName}. Positions are measured from the origin you placed.", 5f);
-            m_Input.SetPressed(Hand.Right, true);
+            m_Input.SetPressed(m_Hand, true);
             m_Dirty = true;
             return true;
         }
@@ -502,7 +534,7 @@ namespace CardboardXR.Demos.Workshop
         void UpdatePick()
         {
             m_HasCandidate = TryPickPlane(PointerRay(), out m_Candidate, out var distance, out m_CandidateName);
-            m_Input.SetRayEnd(Hand.Right, m_HasCandidate ? distance : null);
+            m_Input.SetRayEnd(m_Hand, m_HasCandidate ? distance : null);
             m_SketchView.SetPreview(null);
             if (!m_HasCandidate)
             {
@@ -543,7 +575,7 @@ namespace CardboardXR.Demos.Workshop
             m_HasCandidate = false;
             m_Mode = Mode.Part;
             m_SketchView.SetCursor(null, false, null);
-            m_Input.SetRayEnd(Hand.Right, null);
+            m_Input.SetRayEnd(m_Hand, null);
             m_Ring.Show(k_PartBar);
             m_Dirty = true;
         }
@@ -565,7 +597,7 @@ namespace CardboardXR.Demos.Workshop
         }
 
         // The pointer's ray: the hand's while it's tracked, else the gaze.
-        Ray PointerRay() => m_Input.TryGetRay(Hand.Right, out var ray) ? ray : new Ray(m_Input.Head.position, m_Input.Head.forward);
+        Ray PointerRay() => m_Input.TryGetRay(m_Hand, out var ray) ? ray : new Ray(m_Input.Head.position, m_Input.Head.forward);
 
         // Where a ray meets the level plane heightMm above the bench, in bench mm, and how far along
         // the ray that is in meters.
@@ -598,7 +630,7 @@ namespace CardboardXR.Demos.Workshop
         }
 
         // Whether a hand (or controller) is there to grab with.
-        bool HandTracking() => m_Input.TryGetGrip(Hand.Right, out _);
+        bool HandTracking() => m_Input.TryGetGrip(m_Hand, out _);
 
         // A pinch in the sketch, like a mouse's left button going down: places the origin, or
         // finishes the entity at the cursor.
@@ -607,7 +639,7 @@ namespace CardboardXR.Demos.Workshop
             if (!m_HasCursor)
                 return false;
             m_SketchPinch = true;
-            m_Input.SetPressed(Hand.Right, true);
+            m_Input.SetPressed(m_Hand, true);
             if (!m_HasOrigin)
             {
                 m_HasOrigin = true;
@@ -669,10 +701,10 @@ namespace CardboardXR.Demos.Workshop
             }
             m_HasCursor = RayToSketch(PointerRay(), out var hit, out var distance);
             // The ray ends on the sketch, unless it's on a button nearer.
-            var target = m_Input.Target(Hand.Right);
+            var target = m_Input.Target(m_Hand);
             var onUi = target != null && target.GetComponentInParent<Canvas>() != null &&
-                       (!m_HasCursor || m_Input.TargetDistance(Hand.Right) < distance);
-            m_Input.SetRayEnd(Hand.Right, m_HasCursor && !onUi ? distance : null);
+                       (!m_HasCursor || m_Input.TargetDistance(m_Hand) < distance);
+            m_Input.SetRayEnd(m_Hand, m_HasCursor && !onUi ? distance : null);
             if (!m_HasCursor)
             {
                 m_SketchView.SetCursor(null, false, null);
@@ -799,7 +831,7 @@ namespace CardboardXR.Demos.Workshop
             if (field.Get(next).Equals(field.Get(data)))
                 return; // at a limit
             m_Document.ModifyLive(part, next);
-            m_Input.Haptic(Hand.Right, 0.3f, 0.025f);
+            m_Input.Haptic(m_Hand, 0.3f, 0.025f);
         }
 
         void EndDialChange()
@@ -810,22 +842,14 @@ namespace CardboardXR.Demos.Workshop
             m_Document.EndChange();
         }
 
-        // In the editor there's no AR to find a table with: a select puts the bench where the pointer
-        // meets a pretend table, 45 cm below the eyes, facing the user.
-        bool TryPlaceEditorBench(Ray ray)
+        // Puts the bench where the input found a table (the Quest's scene, the editor's pretend
+        // table), under an anchor of its own.
+        bool PlaceOwnBench(Pose spot)
         {
-            var tableY = m_Input.Head.position.y - 0.45f;
-            if (!WorkshopMath.RayToPlane(ray.origin, ray.direction, tableY, k_MaxPointerMetres, out var distance))
-                return false;
-            var point = ray.GetPoint(distance);
-            var toUser = Vector3.ProjectOnPlane(m_Input.Head.position - point, Vector3.up);
-            m_EditorAnchor = new GameObject("Editor Bench Anchor");
-            m_EditorAnchor.transform.SetParent(transform, false);
-            m_EditorAnchor.transform.SetPositionAndRotation(point,
-                toUser.sqrMagnitude > 1e-6f ? Quaternion.LookRotation(toUser.normalized) : Quaternion.identity);
-            var bench = Instantiate(m_BenchPrefab, m_EditorAnchor.transform);
-            Debug.Log("[Workshop] In the editor: bench put on a pretend table");
-            OnPlaced(bench);
+            m_OwnAnchor = new GameObject("Bench Anchor");
+            m_OwnAnchor.transform.SetParent(transform, false);
+            m_OwnAnchor.transform.SetPositionAndRotation(spot.position, spot.rotation);
+            OnPlaced(Instantiate(m_BenchPrefab, m_OwnAnchor.transform));
             return true;
         }
 
@@ -833,8 +857,10 @@ namespace CardboardXR.Demos.Workshop
 
         void Update()
         {
-            if (m_Core == null)
+            if (m_Input == null)
                 return;
+            if (m_Dragged == null && !m_SketchPinch && !m_InGrace)
+                m_Hand = m_Input.PrimaryHand;
             var tracking = HandTracking();
             if (tracking && !m_WasTracking)
             {
@@ -842,7 +868,7 @@ namespace CardboardXR.Demos.Workshop
                 {
                     // The hand is back: carry on from where it is now, not from where it was lost.
                     m_Smoothing.Reset();
-                    m_Input.TryGetGrip(Hand.Right, out var grip);
+                    m_Input.TryGetGrip(m_Hand, out var grip);
                     var hand = m_Smoothing.Filter(grip, Time.unscaledTimeAsDouble);
                     m_LastHand = hand;
                     m_DragStartHandMm = ToBenchMm(hand);
@@ -855,7 +881,7 @@ namespace CardboardXR.Demos.Workshop
             if (m_InGrace)
             {
                 var backOpen = tracking && Time.unscaledTime - m_TrackedSince > k_BackOpenSeconds &&
-                               !m_Input.IsSelectHeld(Hand.Right);
+                               !m_Input.IsSelectHeld(m_Hand);
                 if (backOpen || Time.unscaledTime > m_GraceUntil)
                 {
                     Debug.Log(backOpen ? "[Workshop] Hand back open: letting go" : "[Workshop] Hand didn't come back: letting go");
