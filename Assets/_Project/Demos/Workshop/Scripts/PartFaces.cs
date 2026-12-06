@@ -125,7 +125,8 @@ namespace CardboardXR.Demos.Workshop
         // Whether hollowing can leave the face open: any side of a box; only the ends of anything
         // round or sketched, whose sides aren't flat.
         public static bool CanOpen(PartData data, PartFace face) =>
-            data.shape == PartShape.Box ? face != PartFace.Side : face is PartFace.Top or PartFace.Bottom;
+            data.shape != PartShape.Mesh &&
+            (data.shape == PartShape.Box ? face != PartFace.Side : face is PartFace.Top or PartFace.Bottom);
 
         // Hollows a box, cylinder or extruded shape: the same shape, wallMm in from every face, cut out
         // through the open faces (a mask of PartFace bits; closed all round leaves a hidden hollow).

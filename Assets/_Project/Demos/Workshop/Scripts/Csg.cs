@@ -252,6 +252,24 @@ namespace CardboardXR.Demos.Workshop
             return new Csg(result);
         }
 
+        // Both solids as one.
+        public Csg Union(Csg other)
+        {
+            var a = new Node(new List<Polygon>(m_Polygons));
+            var b = new Node(new List<Polygon>(other.m_Polygons));
+            a.ClipTo(b);
+            b.ClipTo(a);
+            b.Invert();
+            b.ClipTo(a);
+            b.Invert();
+            var rest = new List<Polygon>();
+            b.CollectPolygons(rest);
+            a.Build(rest);
+            var result = new List<Polygon>();
+            a.CollectPolygons(result);
+            return new Csg(result);
+        }
+
         public int PolygonCount => m_Polygons.Count;
 
         // Back to triangles: each (convex) polygon as a fan.

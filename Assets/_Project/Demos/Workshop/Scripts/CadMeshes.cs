@@ -11,6 +11,8 @@ namespace CardboardXR.Demos.Workshop
         Wedge = 3,
         // A sketched outline pushed up (PartData.profile); each part has its own mesh.
         Extrusion = 4,
+        // Merged parts: stored triangles (PartData.mesh*).
+        Mesh = 5,
     }
 
     /// <summary>
@@ -37,11 +39,26 @@ namespace CardboardXR.Demos.Workshop
             new Vector2(-.5f, -.5f), new Vector2(.5f, -.5f), new Vector2(.5f, .5f), new Vector2(-.5f, .5f),
         };
 
-        static Builder Shape(PartShape shape, IReadOnlyList<Vector2> outline)
+        static Builder Shape(PartShape shape, IReadOnlyList<Vector2> outline,
+            Vector3[] meshVertices = null, Vector3[] meshNormals = null, int[] meshTriangles = null)
         {
             var b = new Builder();
             switch (shape)
             {
+                case PartShape.Mesh:
+                    if (meshVertices == null || meshTriangles == null)
+                    {
+                        BuildBox(b);
+                        break;
+                    }
+                    b.Vertices.AddRange(meshVertices);
+                    if (meshNormals != null && meshNormals.Length == meshVertices.Length)
+                        b.Normals.AddRange(meshNormals);
+                    else
+                        foreach (var _ in meshVertices)
+                            b.Normals.Add(Vector3.up);
+                    b.Triangles.AddRange(meshTriangles);
+                    break;
                 case PartShape.Box: BuildBox(b); break;
                 case PartShape.Cylinder: BuildCylinder(b, 48); break;
                 case PartShape.Sphere: BuildSphere(b, 32, 16); break;
@@ -52,25 +69,79 @@ namespace CardboardXR.Demos.Workshop
         }
 
         /// <summary>Whether a part needs a mesh of its own rather than its shape's shared one.</summary>
-        public static bool NeedsOwnMesh(PartData data) => data.shape == PartShape.Extrusion || (data.cuts != null && data.cuts.Length > 0);
+        public static bool NeedsOwnMesh(PartData data) =>
+            data.shape is PartShape.Extrusion or PartShape.Mesh || (data.cuts != null && data.cuts.Length > 0);
 
         /// <summary>
         /// A new unit mesh for a part: its shape (or outline), less each of its cuts. The caller owns it.
         /// </summary>
         public static Mesh Build(PartData data)
         {
-            var b = Shape(data.shape, data.profile);
+            var name = data.cuts is { Length: > 0 } ? $"{data.shape} with {data.cuts.Length} cuts" : data.shape.ToString();
+            return Solid(data).ToMesh(name);
+        }
+
+        // The part's shape less its cuts, in unit space.
+        static Builder Solid(PartData data)
+        {
+            var b = Shape(data.shape, data.profile, data.meshVertices, data.meshNormals, data.meshTriangles);
             if (data.cuts == null || data.cuts.Length == 0)
-                return b.ToMesh(data.shape.ToString());
+                return b;
             var solid = Csg.FromTriangles(b.Vertices, b.Normals, b.Triangles);
             foreach (var cut in data.cuts)
             {
-                var tool = Shape(cut.shape, cut.profile);
+                var tool = Shape(cut.shape, cut.profile, cut.meshVertices, cut.meshNormals, cut.meshTriangles);
                 solid = solid.Subtract(Csg.FromTriangles(tool.Vertices, tool.Normals, tool.Triangles, cut.Matrix));
             }
             var result = new Builder();
             solid.ToTriangles(result.Vertices, result.Normals, result.Triangles);
-            return result.ToMesh($"{data.shape} with {data.cuts.Length} cuts");
+            return result;
+        }
+
+        // Parts joined into one Mesh part, standing at its bounds' bottom centre.
+        public static PartData Merge(IReadOnlyList<PartData> parts)
+        {
+            Csg joined = null;
+            foreach (var part in parts)
+            {
+                var b = Solid(part);
+                var solid = Csg.FromTriangles(b.Vertices, b.Normals, b.Triangles, CadUnits.PartToMm(part));
+                joined = joined == null ? solid : joined.Union(solid);
+            }
+            var vertices = new List<Vector3>();
+            var normals = new List<Vector3>();
+            var triangles = new List<int>();
+            joined?.ToTriangles(vertices, normals, triangles);
+            if (vertices.Count == 0)
+                return parts.Count > 0 ? parts[0] : default;
+            var min = vertices[0];
+            var max = vertices[0];
+            foreach (var v in vertices)
+            {
+                min = Vector3.Min(min, v);
+                max = Vector3.Max(max, v);
+            }
+            var size = Vector3.Max(max - min, Vector3.one * 0.01f);
+            var position = new Vector3((min.x + max.x) * 0.5f, min.y, (min.z + max.z) * 0.5f);
+            var unit = new Vector3[vertices.Count];
+            var unitNormals = new Vector3[vertices.Count];
+            for (var i = 0; i < unit.Length; i++)
+            {
+                var v = vertices[i] - position;
+                unit[i] = new Vector3(v.x / size.x, v.y / size.y, v.z / size.z);
+                // Normals scale the other way to positions.
+                unitNormals[i] = Vector3.Scale(normals[i], size).normalized;
+            }
+            return new PartData
+            {
+                shape = PartShape.Mesh,
+                positionMm = position,
+                sizeMm = size,
+                colorIndex = parts[0].colorIndex,
+                meshVertices = unit,
+                meshNormals = unitNormals,
+                meshTriangles = triangles.ToArray(),
+            };
         }
 
         /// <summary>

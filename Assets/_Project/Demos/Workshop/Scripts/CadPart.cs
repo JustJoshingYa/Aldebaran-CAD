@@ -19,6 +19,10 @@ namespace CardboardXR.Demos.Workshop
         // Bodies taken away from the part (Cut), in its unit space, so they move, turn and scale
         // with it. Never changed in place.
         public CutData[] cuts;
+        // Mesh only (merged parts): unit-space triangles.
+        public Vector3[] meshVertices;
+        public Vector3[] meshNormals;
+        public int[] meshTriangles;
     }
 
     /// <summary>A body cut from a part: a shape (and outline), placed in the part's unit space by a matrix.</summary>
@@ -27,6 +31,9 @@ namespace CardboardXR.Demos.Workshop
     {
         public PartShape shape;
         public Vector2[] profile;
+        public Vector3[] meshVertices;
+        public Vector3[] meshNormals;
+        public int[] meshTriangles;
         // The matrix's columns: JsonUtility keeps these where it wouldn't keep a Matrix4x4.
         public Vector4 c0, c1, c2, c3;
 
@@ -44,7 +51,7 @@ namespace CardboardXR.Demos.Workshop
 
         public bool SameAs(CutData other) =>
             shape == other.shape && c0 == other.c0 && c1 == other.c1 && c2 == other.c2 && c3 == other.c3 &&
-            CadPart.SameOutline(profile, other.profile);
+            CadPart.SameOutline(profile, other.profile) && CadPart.SameMesh(meshVertices, other.meshVertices);
     }
 
     /// <summary>
@@ -88,6 +95,7 @@ namespace CardboardXR.Demos.Workshop
         {
             var shapeChanged = m_Block == null || data.shape != m_Data.shape ||
                                (data.shape == PartShape.Extrusion && !SameOutline(data.profile, m_Data.profile)) ||
+                               (data.shape == PartShape.Mesh && !SameMesh(data.meshVertices, m_Data.meshVertices)) ||
                                !SameCuts(data.cuts, m_Data.cuts);
             m_Data = data;
 
@@ -106,6 +114,20 @@ namespace CardboardXR.Demos.Workshop
             transform.localRotation = Quaternion.Euler(data.rotationDeg);
             transform.localScale = data.sizeMm * CadUnits.MetresPerMm;
             ApplyColor();
+        }
+
+        public static bool SameMesh(Vector3[] a, Vector3[] b)
+        {
+            if (ReferenceEquals(a, b))
+                return true;
+            if (a == null || b == null || a.Length != b.Length)
+                return false;
+            for (var i = 0; i < a.Length; i++)
+            {
+                if (a[i] != b[i])
+                    return false;
+            }
+            return true;
         }
 
         static bool SameCuts(CutData[] a, CutData[] b)

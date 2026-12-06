@@ -306,6 +306,24 @@ namespace CardboardXR.Demos.Workshop
             return cut.Count;
         }
 
+        // Joins parts into one body, as one undo step.
+        public CadPart Merge(CadPart target, IReadOnlyList<CadPart> others)
+        {
+            if (target == null || others == null || others.Count == 0)
+                return null;
+            var all = new List<PartData> { target.Data };
+            foreach (var part in others)
+                all.Add(part.Data);
+            var merged = CadMeshes.Merge(all);
+            BeginChange();
+            foreach (var part in others)
+                Delete(part);
+            Delete(target);
+            var made = AddPart(merged, keepColor: true);
+            EndChange();
+            return made;
+        }
+
         public CadPart Duplicate(CadPart part)
         {
             if (part == null)
@@ -401,6 +419,64 @@ namespace CardboardXR.Demos.Workshop
         public const string k_AutosaveFile = "autosave.json";
 
         public static bool HasFile(string fileName) => File.Exists(Path.Combine(SaveDirectory, fileName));
+
+        public struct SaveInfo
+        {
+            public string FileName;
+            public DateTime Time;
+            public int Parts;
+            public bool IsAutosave;
+        }
+
+        // Saved models, newest first.
+        public static List<SaveInfo> ListSaves(int max = 100)
+        {
+            var saves = new List<SaveInfo>();
+            if (!Directory.Exists(SaveDirectory))
+                return saves;
+            foreach (var path in Directory.GetFiles(SaveDirectory, "*.json"))
+            {
+                var info = new SaveInfo
+                {
+                    FileName = Path.GetFileName(path),
+                    Time = File.GetLastWriteTime(path),
+                    IsAutosave = Path.GetFileName(path) == k_AutosaveFile,
+                    Parts = -1,
+                };
+                try
+                {
+                    info.Parts = JsonUtility.FromJson<DocumentData>(File.ReadAllText(path))?.parts?.Count ?? 0;
+                }
+                catch (Exception e) when (e is IOException || e is ArgumentException || e is UnauthorizedAccessException)
+                {
+                    // Listed anyway; opening it will say it can't.
+                }
+                saves.Add(info);
+            }
+            saves.Sort((a, b) => b.Time.CompareTo(a.Time));
+            if (saves.Count > max)
+                saves.RemoveRange(max, saves.Count - max);
+            return saves;
+        }
+
+        // A fresh file name for each Save.
+        public static string NewSaveName()
+        {
+            var name = $"model_{DateTime.Now:yyyyMMdd_HHmmss}";
+            var fileName = name + ".json";
+            for (var i = 2; HasFile(fileName); i++)
+                fileName = $"{name}_{i}.json";
+            return fileName;
+        }
+
+        public static bool DeleteSave(string fileName)
+        {
+            var path = Path.Combine(SaveDirectory, Path.GetFileName(fileName));
+            if (!File.Exists(path))
+                return false;
+            File.Delete(path);
+            return true;
+        }
 
         // Writes a temp file first so a crash can't corrupt saves.
         public string SaveToFile(string fileName = k_SaveFile)
@@ -513,6 +589,9 @@ namespace CardboardXR.Demos.Workshop
             {
                 shape = tool.shape,
                 profile = tool.profile,
+                meshVertices = tool.meshVertices,
+                meshNormals = tool.meshNormals,
+                meshTriangles = tool.meshTriangles,
                 Matrix = CadUnits.PartToMm(part).inverse * CadUnits.PartToMm(tool),
             });
             part.cuts = cuts.ToArray();

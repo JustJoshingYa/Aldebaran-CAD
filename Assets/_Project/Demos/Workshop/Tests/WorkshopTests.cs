@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using NUnit.Framework;
 using UnityEngine;
 using UnityEngine.TestTools.Utils;
@@ -965,6 +966,78 @@ namespace CardboardXR.Demos.Workshop.Tests
             for (var i = 0; i < triangles.Count; i += 3)
                 area += SketchMath.SignedArea(new[] { bridged[triangles[i]], bridged[triangles[i + 1]], bridged[triangles[i + 2]] });
             Assert.That(area, Is.EqualTo(300f).Within(1e-2f));
+        }
+
+        // A unit cube's triangles moved by offset, faces out.
+        static Csg Cube(Vector3 offset)
+        {
+            var v = new List<Vector3>();
+            var n = new List<Vector3>();
+            var t = new List<int>();
+            void Face(Vector3 normal, Vector3 u, Vector3 w)
+            {
+                var c = offset + Vector3.one * 0.5f + normal * 0.5f;
+                var corners = new[] { c - u * 0.5f - w * 0.5f, c + u * 0.5f - w * 0.5f, c + u * 0.5f + w * 0.5f, c - u * 0.5f + w * 0.5f };
+                if (Vector3.Dot(Vector3.Cross(corners[1] - corners[0], corners[2] - corners[0]), normal) < 0f)
+                    System.Array.Reverse(corners);
+                var start = v.Count;
+                foreach (var corner in corners)
+                {
+                    v.Add(corner);
+                    n.Add(normal);
+                }
+                t.AddRange(new[] { start, start + 1, start + 2, start, start + 2, start + 3 });
+            }
+            Face(Vector3.right, Vector3.up, Vector3.forward);
+            Face(Vector3.left, Vector3.up, Vector3.forward);
+            Face(Vector3.up, Vector3.right, Vector3.forward);
+            Face(Vector3.down, Vector3.right, Vector3.forward);
+            Face(Vector3.forward, Vector3.right, Vector3.up);
+            Face(Vector3.back, Vector3.right, Vector3.up);
+            return Csg.FromTriangles(v, n, t);
+        }
+
+        static float VolumeOf(Csg solid)
+        {
+            var v = new List<Vector3>();
+            var n = new List<Vector3>();
+            var t = new List<int>();
+            solid.ToTriangles(v, n, t);
+            return Csg.Volume(v, t);
+        }
+
+        [Test]
+        public void UnionCountsOverlapOnce()
+        {
+            Assert.That(VolumeOf(Cube(Vector3.zero)), Is.EqualTo(1f).Within(1e-4f));
+            Assert.That(VolumeOf(Cube(Vector3.zero).Union(Cube(new Vector3(0.5f, 0f, 0f)))), Is.EqualTo(1.5f).Within(1e-3f), "overlapping");
+            Assert.That(VolumeOf(Cube(Vector3.zero).Union(Cube(new Vector3(1f, 0f, 0f)))), Is.EqualTo(2f).Within(1e-3f), "side by side");
+        }
+
+        [Test]
+        public void MergingTwoBoxesMakesOneBodyOverBoth()
+        {
+            var a = new PartData { shape = PartShape.Box, positionMm = Vector3.zero, sizeMm = new Vector3(20f, 10f, 20f) };
+            var b = new PartData { shape = PartShape.Box, positionMm = new Vector3(15f, 0f, 0f), sizeMm = new Vector3(20f, 30f, 20f) };
+            var merged = CadMeshes.Merge(new[] { a, b });
+            Assert.That(merged.shape, Is.EqualTo(PartShape.Mesh));
+            Assert.That(merged.sizeMm.x, Is.EqualTo(35f).Within(1e-3f));
+            Assert.That(merged.sizeMm.y, Is.EqualTo(30f).Within(1e-3f));
+            Assert.That(merged.positionMm.y, Is.EqualTo(0f).Within(1e-3f), "stands on the bench");
+            var volume = Csg.Volume(merged.meshVertices, merged.meshTriangles) * merged.sizeMm.x * merged.sizeMm.y * merged.sizeMm.z;
+            // 4000 + 12000 less the 5 x 10 x 20 overlap.
+            Assert.That(volume, Is.EqualTo(15000f).Within(5f));
+        }
+
+        [Test]
+        public void MergeNeedsPartsThatTouch()
+        {
+            var a = new PartData { shape = PartShape.Box, sizeMm = new Vector3(10f, 10f, 10f) };
+            var touching = new PartData { shape = PartShape.Box, positionMm = new Vector3(10f, 0f, 0f), sizeMm = new Vector3(10f, 10f, 10f) };
+            var chained = new PartData { shape = PartShape.Box, positionMm = new Vector3(20f, 0f, 0f), sizeMm = new Vector3(10f, 10f, 10f) };
+            var apart = new PartData { shape = PartShape.Box, positionMm = new Vector3(50f, 0f, 0f), sizeMm = new Vector3(10f, 10f, 10f) };
+            Assert.That(WorkshopMath.AllTouch(a, new[] { touching, chained }), Is.True, "through each other");
+            Assert.That(WorkshopMath.AllTouch(a, new[] { apart }), Is.False);
         }
     }
 }

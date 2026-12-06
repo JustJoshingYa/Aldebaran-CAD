@@ -128,6 +128,12 @@ namespace CardboardXR.Demos.Workshop
         // For the hints: what selecting is, as an instruction, such as "pinch" or "pull the trigger".
         public virtual string SelectVerb => "pinch";
 
+        // Controllers: a grab button moves parts; select doesn't.
+        public virtual bool HasGrabButton(Hand hand) => false;
+
+        // Whether the current select began with the grab button.
+        public virtual bool IsGrab(Hand hand) => false;
+
         // The input for the device the app is running on.
         public static WorkshopInput Create(CoreServices core, Transform parent, Material lineMaterial)
         {

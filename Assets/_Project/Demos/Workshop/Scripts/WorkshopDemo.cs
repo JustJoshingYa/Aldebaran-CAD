@@ -24,8 +24,8 @@ namespace CardboardXR.Demos.Workshop
     //     PartFaces): Push/pull drags one face of any part; Hole drills a hole (the dial sizes it)
     //     straight through the part where it points; Place on stands the selected part on a face of
     //     another, or the bench. Extrude with no sketch picks a face and grows a new part out of it
-    //     (with the depth stage); Cut with no sketch is Hole. Point at a part and pinch to select it, holding the pinch
-    //     to slide it; or pinch with the fingers on or next to a part to move it by hand. Moves snap to
+    //     (with the depth stage); Cut with no sketch opens Sketch. Point at a part and pinch to select it, holding the pinch
+    //     to slide it (controllers: hold grip instead); or pinch with the fingers on or next to a part to move it by hand. Moves snap to
     //     the grid. The selected part has handles (PartHandles): arrows for width, depth and height,
     //     a corner cube to scale it all, and a knob on a ring to turn it; touch one and squeeze, or
     //     point at one and select, then drag. Until the bench is down a card says to place it, with
@@ -110,6 +110,7 @@ namespace CardboardXR.Demos.Workshop
         const string k_SketchBar = "Sketch";
         const string k_DepthBar = "Depth";
         const string k_PickBar = "Pick";
+        const string k_MergeBar = "Merge";
         const string k_ShellBar = "Shell";
         const string k_HoleBar = "Hole";
         const string k_PluginBar = "Plugins";
@@ -157,6 +158,25 @@ namespace CardboardXR.Demos.Workshop
         bool m_DepthStage;
         // Picking areas and faces; Next moves on to the depth.
         bool m_Picking;
+        // Merge: the selected part, and the parts tapped to join it.
+        bool m_MergeStage;
+        // Model upload to aldebaran.ink: in flight, failed (Retry), rate-limited until.
+        bool m_ModelUploading;
+        // The Open window: saves listed a page at a time.
+        const int k_SavesPerPage = 5;
+        RectTransform m_OpenWindow;
+        TMP_Text m_OpenTitle;
+        readonly List<(M3Button open, M3Button delete)> m_SaveRows = new();
+        M3Button m_SavesPrev;
+        M3Button m_SavesNext;
+        List<CadDocument.SaveInfo> m_Saves = new();
+        int m_SavesPage;
+        string m_DeleteArmed;
+        float m_DeleteArmedUntil;
+        bool m_ModelUploadFailed;
+        float m_ModelRetryAt;
+        CadPart m_MergeTarget;
+        readonly List<CadPart> m_MergePicks = new();
         bool m_DepthCut;
         bool m_ThroughAll;
         float m_DepthMm;
@@ -374,6 +394,8 @@ namespace CardboardXR.Demos.Workshop
 
             BuildPanel();
             m_Ring.Attach(m_Panel, k_PanelYaw, k_PanelPitch, k_PanelDistance);
+            BuildOpenWindow();
+            m_Ring.Attach(m_OpenWindow, 0f, 14f, k_PanelDistance);
             Debug.Log("[Workshop] Ready: look at a table and pinch to place the workbench");
         }
 
@@ -464,6 +486,10 @@ namespace CardboardXR.Demos.Workshop
             }
             if (gazeTarget != null && gazeTarget.GetComponentInParent<Canvas>() != null)
                 return false;
+            if (m_Input.IsGrab(hand))
+                return TryGrabPart(hand, gazeTarget);
+            if (m_MergeStage)
+                return MergeClick(gazeTarget);
 
             if (m_DepthStage)
                 return BeginDepthDrag();
@@ -478,7 +504,9 @@ namespace CardboardXR.Demos.Workshop
             if (TryBeginHandleDrag(hand, gazeTarget))
                 return true;
 
-            if (m_Input.TryGetGrip(hand, out var grip))
+            // With a grab button, select only selects.
+            var grabButton = m_Input.HasGrabButton(hand);
+            if (!grabButton && m_Input.TryGetGrip(hand, out var grip))
             {
                 var near = NearestPart(grip, k_GrabReach);
                 if (near != null)
@@ -493,7 +521,8 @@ namespace CardboardXR.Demos.Workshop
             {
                 m_Document.Select(looked);
                 Debug.Log($"[Workshop] Selected {looked.name}");
-                BeginRayDrag(looked);
+                if (!grabButton)
+                    BeginRayDrag(looked);
                 return true;
             }
 
@@ -503,6 +532,28 @@ namespace CardboardXR.Demos.Workshop
                 return true;
             }
             return false;
+        }
+
+        // Grip: moves the part touched or aimed at.
+        bool TryGrabPart(Hand hand, GameObject gazeTarget)
+        {
+            if (m_Mode != Mode.Part || m_DepthStage || m_ShellStage || m_MergeStage || m_FaceTool != FaceTool.None)
+                return false;
+            if (m_Input.TryGetGrip(hand, out var grip))
+            {
+                var near = NearestPart(grip, k_GrabReach);
+                if (near != null)
+                {
+                    BeginDrag(near, grip);
+                    return true;
+                }
+            }
+            var looked = gazeTarget != null ? gazeTarget.GetComponentInParent<CadPart>() : null;
+            if (looked == null)
+                return false;
+            m_Document.Select(looked);
+            BeginRayDrag(looked);
+            return true;
         }
 
         // The fingers opened or the hand was lost. Opened: a part being moved stays where it got to,
@@ -1533,6 +1584,84 @@ namespace CardboardXR.Demos.Workshop
             Show($"Took {name} out of {(count == 1 ? "1 part" : $"{count} parts")}. Undo to put it back.", 5f);
         }
 
+        // ---------- merge ----------
+
+        void StartMerge()
+        {
+            var target = m_Document.Selected;
+            if (target == null)
+            {
+                Show("Select a part first, then Merge to join others to it.");
+                return;
+            }
+            if (m_Document.Parts.Count < 2)
+            {
+                Show("Merge needs another part to join.");
+                return;
+            }
+            FinishPinch();
+            EndDialChange();
+            SetFaceTool(FaceTool.None);
+            m_MergeStage = true;
+            m_MergeTarget = target;
+            m_MergePicks.Clear();
+            m_Ring.Show(k_MergeBar);
+            m_Dirty = true;
+        }
+
+        bool MergeClick(GameObject gazeTarget)
+        {
+            var part = gazeTarget != null ? gazeTarget.GetComponentInParent<CadPart>() : null;
+            if (part == null || part == m_MergeTarget)
+                return true;
+            var picked = !m_MergePicks.Remove(part);
+            if (picked)
+                m_MergePicks.Add(part);
+            part.SetSelected(picked);
+            m_Input.Haptic(m_Hand, picked ? 0.4f : 0.25f, 0.03f);
+            m_Dirty = true;
+            return true;
+        }
+
+        void CommitMerge()
+        {
+            if (!m_MergeStage)
+                return;
+            if (m_MergePicks.Count == 0)
+            {
+                Show($"Pick a part to join first: point at it and {m_Input.SelectVerb}.", 3f);
+                return;
+            }
+            if (!WorkshopMath.AllTouch(m_MergeTarget.Data, m_MergePicks.ConvertAll(p => p.Data)))
+            {
+                Show("Every part must touch or overlap the others to merge.", 4f);
+                return;
+            }
+            var target = m_MergeTarget;
+            var picks = new List<CadPart>(m_MergePicks);
+            EndMerge();
+            var started = Time.realtimeSinceStartup;
+            var made = m_Document.Merge(target, picks);
+            if (made == null)
+                return;
+            Debug.Log($"[Workshop] Merged {picks.Count + 1} parts in {(Time.realtimeSinceStartup - started) * 1000f:F0} ms");
+            Show($"Merged {picks.Count + 1} parts into one. Undo to split them again.", 5f);
+        }
+
+        void EndMerge()
+        {
+            foreach (var part in m_MergePicks)
+            {
+                if (part != null && part != m_Document.Selected)
+                    part.SetSelected(false);
+            }
+            m_MergePicks.Clear();
+            m_MergeStage = false;
+            m_MergeTarget = null;
+            m_Ring.Show(m_Mode == Mode.Sketch ? k_SketchBar : k_PartBar);
+            m_Dirty = true;
+        }
+
         // ---------- shell: wall and open faces ----------
 
         // Shell asks first: the part shows hollowed as it would be, open at the top to begin with. The
@@ -1984,6 +2113,14 @@ namespace CardboardXR.Demos.Workshop
                 }
                 return;
             }
+            if (m_MergeStage)
+            {
+                if (m_Input.WasPressed(WorkshopButton.Confirm))
+                    CommitMerge();
+                else if (m_Input.WasPressed(WorkshopButton.Cancel) || m_Input.WasPressed(WorkshopButton.Undo))
+                    EndMerge();
+                return;
+            }
             if (m_ShellStage)
             {
                 if (m_Input.WasPressed(WorkshopButton.Confirm))
@@ -2308,6 +2445,12 @@ namespace CardboardXR.Demos.Workshop
             }
             if (m_Mode == Mode.Part && m_FaceTool != FaceTool.None)
                 return FaceToolHint(verb);
+            if (m_MergeStage)
+            {
+                return m_MergePicks.Count == 0
+                    ? $"Merge: point at each part to join to this one and {verb}. They must touch or overlap."
+                    : $"{m_MergePicks.Count + 1} parts to merge. {Capital(verb)} more, or a picked one to drop it. Done to merge.";
+            }
             if (m_DepthStage)
             {
                 if (m_Picking)
@@ -2350,7 +2493,9 @@ namespace CardboardXR.Demos.Workshop
                        $"{Capital(verb)} on the part and hold to slide it. The stick changes {m_DialField?.Label}.";
             return m_Document.Parts.Count == 0
                 ? "Sketch a shape and extrude it, or add a part."
-                : $"Point at a part and {verb} to select it, or touch it. Its arrows resize it and its ring turns it.";
+                : m_Input.HasGrabButton(m_Hand)
+                    ? $"Point at a part and {verb} to select it; hold grip on it to move it. Its arrows resize it and its ring turns it."
+                    : $"Point at a part and {verb} to select it, or touch it. Its arrows resize it and its ring turns it.";
         }
 
         string FaceToolHint(string verb)
@@ -2576,8 +2721,11 @@ namespace CardboardXR.Demos.Workshop
         {
             try
             {
-                m_Document.SaveToFile();
-                Show("Saved. Tap Open to bring it back.");
+                var fileName = CadDocument.NewSaveName();
+                m_Document.SaveToFile(fileName);
+                Show("Saved. Tap Open to see your saved models.");
+                if (m_OpenWindow != null && m_OpenWindow.gameObject.activeSelf)
+                    RefreshSaves();
             }
             catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException)
             {
@@ -2585,22 +2733,129 @@ namespace CardboardXR.Demos.Workshop
             }
         }
 
+        // Open shows the window; tapping it again closes it.
         void OpenModel()
         {
-            if (!CadDocument.HasFile(CadDocument.k_SaveFile))
+            if (m_OpenWindow.gameObject.activeSelf)
+            {
+                CloseOpenWindow();
+                return;
+            }
+            m_SavesPage = 0;
+            m_DeleteArmed = null;
+            RefreshSaves();
+            if (m_Saves.Count == 0)
             {
                 Show("Nothing saved yet: tap Save first.");
                 return;
             }
+            m_OpenWindow.gameObject.SetActive(true);
+            m_Ring.SetSelected("open", true);
+        }
+
+        void CloseOpenWindow()
+        {
+            m_OpenWindow.gameObject.SetActive(false);
+            m_Ring.SetSelected("open", false);
+        }
+
+        void OpenSave(string fileName)
+        {
             FinishPinch();
             ExitSketch();
             CancelShell();
             SetFaceTool(FaceTool.None);
-            if (m_Document.LoadFromFile())
-                Show("Opened your save. Undo brings back what was here.", 6f);
+            CloseOpenWindow();
+            if (m_Document.LoadFromFile(fileName))
+                Show("Opened. Undo brings back what was here.", 6f);
             else
-                Show("The save couldn't be read.", 6f);
+                Show("That save couldn't be read.", 6f);
             m_Dirty = true;
+        }
+
+        // First tap arms it; a second within 4 s deletes for good.
+        void DeleteSave(string fileName)
+        {
+            if (m_DeleteArmed != fileName || Time.unscaledTime > m_DeleteArmedUntil)
+            {
+                m_DeleteArmed = fileName;
+                m_DeleteArmedUntil = Time.unscaledTime + 4f;
+                Show("Tap delete again to remove this save for good.", 4f);
+                RefreshSaves();
+                return;
+            }
+            m_DeleteArmed = null;
+            try
+            {
+                CadDocument.DeleteSave(fileName);
+                Show("Save deleted.", 3f);
+            }
+            catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException)
+            {
+                Show($"Couldn't delete it: {e.Message}", 5f);
+            }
+            RefreshSaves();
+            if (m_Saves.Count == 0)
+                CloseOpenWindow();
+        }
+
+        void BuildOpenWindow()
+        {
+            m_OpenWindow = WorldUi.Panel("Open Window", transform, new Vector2(520f, 430f), k_PanelDistance);
+            m_OpenTitle = M3.Text("Title", m_OpenWindow, "Saved models", M3Theme.Type.TitleMedium, new Vector2(0f, 180f), new Vector2(460f, 36f));
+            for (var i = 0; i < k_SavesPerPage; i++)
+            {
+                var row = i;
+                var y = 120f - i * 56f;
+                var open = M3.Button($"Save {i}", m_OpenWindow, "", M3Button.Variant.Tonal, new Vector2(-36f, y),
+                    () => { if (SaveAt(row, out var save)) OpenSave(save.FileName); }, width: 400f);
+                var delete = M3.Button($"Delete {i}", m_OpenWindow, "", M3Button.Variant.Outlined, new Vector2(210f, y),
+                    () => { if (SaveAt(row, out var save)) DeleteSave(save.FileName); }, icon: "delete", width: 56f);
+                m_SaveRows.Add((open, delete));
+            }
+            m_SavesPrev = M3.Button("Prev", m_OpenWindow, "Newer", M3Button.Variant.Text, new Vector2(-170f, -170f),
+                () => { m_SavesPage--; RefreshSaves(); }, width: 110f);
+            M3.Button("Close", m_OpenWindow, "Close", M3Button.Variant.Outlined, new Vector2(0f, -170f), CloseOpenWindow, width: 120f);
+            m_SavesNext = M3.Button("Next", m_OpenWindow, "Older", M3Button.Variant.Text, new Vector2(170f, -170f),
+                () => { m_SavesPage++; RefreshSaves(); }, width: 110f);
+            m_OpenWindow.gameObject.SetActive(false);
+        }
+
+        bool SaveAt(int row, out CadDocument.SaveInfo save)
+        {
+            var index = m_SavesPage * k_SavesPerPage + row;
+            save = index < m_Saves.Count ? m_Saves[index] : default;
+            return index < m_Saves.Count;
+        }
+
+        void RefreshSaves()
+        {
+            m_Saves = CadDocument.ListSaves();
+            var pages = Mathf.Max(1, (m_Saves.Count + k_SavesPerPage - 1) / k_SavesPerPage);
+            m_SavesPage = Mathf.Clamp(m_SavesPage, 0, pages - 1);
+            m_OpenTitle.text = pages > 1 ? $"Saved models · page {m_SavesPage + 1} of {pages}" : "Saved models";
+            for (var i = 0; i < m_SaveRows.Count; i++)
+            {
+                var (open, delete) = m_SaveRows[i];
+                var shown = SaveAt(i, out var save);
+                open.gameObject.SetActive(shown);
+                delete.gameObject.SetActive(shown);
+                if (!shown)
+                    continue;
+                open.Text = SaveLabel(save);
+                delete.Selected = save.FileName == m_DeleteArmed && Time.unscaledTime <= m_DeleteArmedUntil;
+            }
+            m_SavesPrev.Interactable = m_SavesPage > 0;
+            m_SavesNext.Interactable = m_SavesPage < pages - 1;
+        }
+
+        static string SaveLabel(CadDocument.SaveInfo save)
+        {
+            var when = save.Time.Date == System.DateTime.Today ? $"Today {save.Time:HH:mm}"
+                : save.Time.Date == System.DateTime.Today.AddDays(-1) ? $"Yesterday {save.Time:HH:mm}"
+                : save.Time.ToString("MMM d, HH:mm");
+            var parts = save.Parts < 0 ? "unreadable" : save.Parts == 1 ? "1 part" : $"{save.Parts} parts";
+            return save.IsAutosave ? $"Autosave · {when} · {parts}" : $"{when} · {parts}";
         }
 
         void Autosave()
@@ -2624,6 +2879,58 @@ namespace CardboardXR.Demos.Workshop
         }
 
         void OnApplicationQuit() => Autosave();
+
+        void UploadModel()
+        {
+            if (m_ModelUploading)
+                return;
+            if (TelemetryClient.SessionEnded)
+            {
+                Show("This session has ended, so models can't be uploaded to it.", 5f);
+                return;
+            }
+            if (!TelemetryClient.CanUploadModel)
+            {
+                Show("Not connected to aldebaran.ink yet: check the network, then try again.", 5f);
+                return;
+            }
+            if (Time.unscaledTime < m_ModelRetryAt)
+            {
+                Show($"Too many uploads: wait {Mathf.CeilToInt(m_ModelRetryAt - Time.unscaledTime)} s, then Retry.", 3f);
+                return;
+            }
+            if (m_Document.Parts.Count == 0)
+            {
+                Show("Nothing to upload yet.");
+                return;
+            }
+            var stl = CadStlExporter.ToBinaryStl(m_Document.Parts, m_PartsRoot);
+            m_ModelUploading = true;
+            m_Dirty = true;
+            Show("Uploading model… 0%", 120f);
+            TelemetryClient.UploadModel(stl,
+                progress => Show($"Uploading model… {Mathf.RoundToInt(progress * 100f)}%", 120f),
+                (result, message) =>
+                {
+                    m_ModelUploading = false;
+                    m_ModelUploadFailed = result != TelemetryClient.ModelResult.Uploaded && result != TelemetryClient.ModelResult.Ended;
+                    if (result == TelemetryClient.ModelResult.RateLimited)
+                        m_ModelRetryAt = Time.unscaledTime + 60f;
+                    m_Dirty = true;
+                    if (result == TelemetryClient.ModelResult.Uploaded)
+                    {
+                        Show($"Uploaded{(message.Length > 0 ? $": {message}" : "")}. View it at aldebaran.ink/telemetry/{TelemetryClient.Code}", 8f);
+                        Debug.Log($"[Workshop] Uploaded the model, {stl.Length} bytes");
+                    }
+                    else
+                    {
+                        var retry = m_ModelUploadFailed && result is TelemetryClient.ModelResult.Failed or TelemetryClient.ModelResult.RateLimited
+                            ? " Tap Retry to try again." : "";
+                        Show($"Upload failed. {message}{retry}", 8f);
+                        Debug.LogWarning($"[Workshop] Model upload failed ({result}): {message}");
+                    }
+                });
+        }
 
         void Export()
         {
@@ -2709,6 +3016,7 @@ namespace CardboardXR.Demos.Workshop
                 new[]
                 {
                     new ToolRing.Tool("subtract", "remove_circle_outline", "Subtract", SubtractSelected),
+                    new ToolRing.Tool("merge", "merge_type", "Merge", StartMerge),
                     new ToolRing.Tool("shell", "border_outer", "Shell", StartShell),
                     new ToolRing.Tool("pushpull", "aspect_ratio", "Push/pull", () => SetFaceTool(FaceTool.PushPull)),
                     new ToolRing.Tool("hole", "adjust", "Hole", () => SetFaceTool(FaceTool.Hole)),
@@ -2723,6 +3031,7 @@ namespace CardboardXR.Demos.Workshop
                     new ToolRing.Tool("save", "save", "Save", SaveModel),
                     new ToolRing.Tool("open", "folder_open", "Open", OpenModel),
                     new ToolRing.Tool("export", "file_download", "Export", Export),
+                    new ToolRing.Tool("upload", "cloud_upload", "Upload", UploadModel),
                     new ToolRing.Tool("plugins", "extension", "Plugins", () => m_Ring.Show(k_PluginBar)),
                 });
 
@@ -2749,6 +3058,13 @@ namespace CardboardXR.Demos.Workshop
                 },
                 settings,
                 new[] { new ToolRing.Tool("done", "check", "Done", ExitSketch) });
+
+            m_Ring.AddBar(k_MergeBar,
+                new[]
+                {
+                    new ToolRing.Tool("mergecancel", "close", "Cancel", EndMerge),
+                    new ToolRing.Tool("mergedone", "check", "Done", CommitMerge),
+                });
 
             m_Ring.AddBar(k_PickBar,
                 new[]
@@ -2891,12 +3207,17 @@ namespace CardboardXR.Demos.Workshop
             m_Ring.SetInteractable("through", m_DepthCut);
             m_Ring.SetInteractable("depthdone", PickCount > 0);
             m_Ring.SetInteractable("picknext", PickCount > 0);
+            m_Ring.SetInteractable("mergedone", m_MergePicks.Count > 0);
+            m_Ring.SetInteractable("upload", !TelemetryClient.SessionEnded && !m_ModelUploading);
+            m_Ring.SetLabel("upload", m_ModelUploadFailed ? "Retry" : "Upload");
             m_Ring.SetSelected("through", m_DepthCut && m_ThroughAll);
             m_Ring.SetLabel("grid", $"{CadUnits.Mm(CadSnap.GridMm)} mm");
             m_Ring.SetLabel("snap", CadSnap.Enabled ? "Snap on" : "Snap off");
             m_Ring.SetSelected("snap", CadSnap.Enabled);
 
-            if (m_DepthStage)
+            if (m_MergeStage)
+                m_SelectedText.text = $"Merge: {m_MergePicks.Count + 1} parts";
+            else if (m_DepthStage)
                 m_SelectedText.text = m_Picking ? $"{(m_DepthCut ? "Cut" : "Extrude")}: {PickCount} picked" : $"{DepthLabel()} · {PickCount} picked";
             else if (m_ShellStage)
                 m_SelectedText.text = ShellLabel();
@@ -2921,6 +3242,36 @@ namespace CardboardXR.Demos.Workshop
     // The demo's rules as pure functions, for the EditMode tests.
     public static class WorkshopMath
     {
+        // Whether the parts form one touching group.
+        public static bool AllTouch(PartData first, IReadOnlyList<PartData> others)
+        {
+            var group = new List<Bounds> { Grown(first) };
+            var left = new List<Bounds>();
+            foreach (var other in others)
+                left.Add(Grown(other));
+            var joined = true;
+            while (left.Count > 0 && joined)
+            {
+                joined = false;
+                for (var i = left.Count - 1; i >= 0; i--)
+                {
+                    if (!group.Exists(b => b.Intersects(left[i])))
+                        continue;
+                    group.Add(left[i]);
+                    left.RemoveAt(i);
+                    joined = true;
+                }
+            }
+            return left.Count == 0;
+        }
+
+        static Bounds Grown(PartData data)
+        {
+            var bounds = CutMath.BoundsMm(data);
+            bounds.Expand(0.5f);
+            return bounds;
+        }
+
         // How far along a ray (from origin, direction unit length) it meets the level plane at height
         // y, if it does within maxDistance and in front of the origin.
         public static bool RayToPlane(Vector3 origin, Vector3 direction, float y, float maxDistance, out float distance)

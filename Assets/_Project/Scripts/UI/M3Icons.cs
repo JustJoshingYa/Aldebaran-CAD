@@ -81,6 +81,8 @@ namespace CardboardXR.UI
             ["add"] = 0xe145,
             ["arrow_back"] = 0xe5c4,
             ["arrow_forward"] = 0xe5c8,
+            ["merge_type"] = 0xe252,
+            ["cloud_upload"] = 0xe2c3,
             ["extension_off"] = 0xe4f5,
             ["save"] = 0xe161,
             ["folder_open"] = 0xe2c7,

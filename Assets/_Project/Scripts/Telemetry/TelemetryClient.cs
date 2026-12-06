@@ -22,11 +22,22 @@ namespace CardboardXR.Telemetry
         const int k_MaxBatch = 1000;
         const int k_MaxQueued = 20000;
         const int k_MaxMessage = 500;
+        public const int k_MaxModelBytes = 26214400;
 
         static TelemetryClient s_Instance;
 
         // Shown to the user, e.g. "K7QF-9XM2-PR4D"; null until registered.
         public static string Display { get; private set; }
+
+        // The raw code, for links; null until registered.
+        public static string Code => s_Instance != null && s_Instance.m_Ready ? s_Instance.m_Code : null;
+
+        // The server refused model uploads (409): session over.
+        public static bool SessionEnded => s_Instance != null && s_Instance.m_Ended;
+
+        public static bool CanUploadModel => s_Instance != null && s_Instance.m_Ready && !s_Instance.m_Ended && !s_Instance.m_Rejected;
+
+        public enum ModelResult { Uploaded, BadFile, KeyRejected, Ended, TooLarge, RateLimited, Failed }
 
         readonly List<string> m_Points = new List<string>();
         string m_Code;
@@ -34,6 +45,7 @@ namespace CardboardXR.Telemetry
         bool m_Ready;
         bool m_Uploading;
         bool m_Rejected;
+        bool m_Ended;
         float m_NextUpload;
         float m_NextSample;
         float m_Backoff;
@@ -103,6 +115,104 @@ namespace CardboardXR.Telemetry
         {
             Event("app_quit");
             TryUpload();
+            EndSession();
+        }
+
+        // Best effort: fired without waiting on the reply.
+        void EndSession()
+        {
+            if (!m_Ready || m_Ended)
+                return;
+            m_Ended = true;
+            var request = new UnityWebRequest($"{k_BaseUrl}/sessions/{m_Code}/end", UnityWebRequest.kHttpVerbPOST)
+            {
+                downloadHandler = new DownloadHandlerBuffer(),
+                timeout = 5,
+                disposeDownloadHandlerOnDispose = true,
+            };
+            request.SetRequestHeader("Authorization", "Bearer " + m_WriteKey);
+            request.SendWebRequest().completed += _ => request.Dispose();
+        }
+
+        // Sends a binary STL; done gets the result and a message.
+        public static bool UploadModel(byte[] stl, Action<float> progress, Action<ModelResult, string> done)
+        {
+            if (!CanUploadModel || stl == null)
+                return false;
+            s_Instance.StartCoroutine(s_Instance.PutModel(stl, progress, done));
+            return true;
+        }
+
+        IEnumerator PutModel(byte[] stl, Action<float> progress, Action<ModelResult, string> done)
+        {
+            if (stl.Length > k_MaxModelBytes)
+            {
+                done?.Invoke(ModelResult.TooLarge, "The model is too large to upload (25 MB max).");
+                yield break;
+            }
+            using (var request = new UnityWebRequest($"{k_BaseUrl}/sessions/{m_Code}/model", UnityWebRequest.kHttpVerbPUT)
+            {
+                uploadHandler = new UploadHandlerRaw(stl) { contentType = "application/octet-stream" },
+                downloadHandler = new DownloadHandlerBuffer(),
+                timeout = 120,
+            })
+            {
+                request.SetRequestHeader("Content-Type", "application/octet-stream");
+                request.SetRequestHeader("Authorization", "Bearer " + m_WriteKey);
+                var operation = request.SendWebRequest();
+                while (!operation.isDone)
+                {
+                    progress?.Invoke(request.uploadProgress);
+                    yield return null;
+                }
+                var status = request.responseCode;
+                var body = request.downloadHandler?.text;
+                switch (status)
+                {
+                    case 200:
+                        var triangles = ReadNumber(body, "triangles");
+                        done?.Invoke(ModelResult.Uploaded, triangles.HasValue ? $"{triangles.Value:N0} triangles" : "");
+                        break;
+                    case 400:
+                        done?.Invoke(ModelResult.BadFile, ReadError(body) ?? "The server says the file isn't a valid binary STL.");
+                        break;
+                    case 401:
+                    case 403:
+                        m_Rejected = true;
+                        done?.Invoke(ModelResult.KeyRejected, "The server didn't accept this session's key.");
+                        break;
+                    case 409:
+                        m_Ended = true;
+                        done?.Invoke(ModelResult.Ended, "This session has ended, so models can't be uploaded to it.");
+                        break;
+                    case 413:
+                        done?.Invoke(ModelResult.TooLarge, "The model is too large to upload (25 MB max).");
+                        break;
+                    case 415:
+                        done?.Invoke(ModelResult.BadFile, "The server refused the file type.");
+                        break;
+                    case 429:
+                        done?.Invoke(ModelResult.RateLimited, "Too many uploads: wait a minute, then Retry.");
+                        break;
+                    default:
+                        done?.Invoke(ModelResult.Failed, status >= 500
+                            ? $"The server had a problem ({status})."
+                            : $"Couldn't reach the server: {request.error}");
+                        break;
+                }
+            }
+        }
+
+        static long? ReadNumber(string json, string key)
+        {
+            var match = Regex.Match(json ?? "", "\"" + key + "\"\\s*:\\s*(\\d+)");
+            return match.Success && long.TryParse(match.Groups[1].Value, out var n) ? n : (long?)null;
+        }
+
+        static string ReadError(string json)
+        {
+            var match = Regex.Match(json ?? "", "\"error\"\\s*:\\s*\"([^\"]+)\"");
+            return match.Success ? match.Groups[1].Value : null;
         }
 
         void Sample(float now)

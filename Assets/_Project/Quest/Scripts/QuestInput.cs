@@ -15,8 +15,8 @@ namespace CardboardXR.Quest
 {
     // The Workshop's input on a Quest: two pointers, one per hand, each the controller in it or, with
     // the controller put down, the tracked hand itself.
-    //   - Controllers: the ray comes from the controller's aim pose. Trigger (or grip) selects, and
-    //     with the controller on or next to a part, grabs it. A confirms, B cancels, X undoes and
+    //   - Controllers: the ray comes from the controller's aim pose. Trigger selects; grip, aimed
+    //     at or touching a part, moves it. A confirms, B cancels, X undoes and
     //     Y redoes. Either stick is the dial. Ticks on the controller as its ray reaches a button
     //     and as the dial steps.
     //   - Hands: the ray runs from a shoulder guessed from the head through the hand (as the phone's
@@ -61,6 +61,10 @@ namespace CardboardXR.Quest
             public Ray Ray;
             public Vector3 Grip;
             public bool Held;
+            public bool TriggerHeld;
+            public bool GripHeld;
+            // This select began with grip alone.
+            public bool Grabbing;
             public bool Claimed;
             public bool Pressed;
             public float? RayEnd;
@@ -123,6 +127,10 @@ namespace CardboardXR.Quest
         public override string PointerName => m_Pointers[(int)m_Primary].Controller ? "controller" : "hand";
 
         public override string SelectVerb => m_Pointers[(int)m_Primary].Controller ? "pull the trigger" : "pinch";
+
+        public override bool HasGrabButton(Hand hand) => m_Pointers[(int)hand].Controller;
+
+        public override bool IsGrab(Hand hand) => m_Pointers[(int)hand].Controller && m_Pointers[(int)hand].Grabbing;
 
         public override bool TryGetRay(Hand hand, out Ray ray)
         {
@@ -287,10 +295,15 @@ namespace CardboardXR.Quest
                 // What touches things is the controller's nose, just ahead of its aim point, not the
                 // middle of the handle in the palm.
                 pointer.Grip = pointer.Ray.GetPoint(k_TouchAheadMetres);
-                return Axis(device, "trigger", pointer.Held) || Axis(device, "grip", pointer.Held);
+                pointer.TriggerHeld = Axis(device, "trigger", pointer.TriggerHeld);
+                pointer.GripHeld = Axis(device, "grip", pointer.GripHeld);
+                if (!pointer.Held)
+                    pointer.Grabbing = pointer.GripHeld && !pointer.TriggerHeld;
+                return pointer.TriggerHeld || pointer.GripHeld;
             }
 
             pointer.Controller = false;
+            pointer.Grabbing = false;
             var hand = hands == null ? default : pointer.Hand == Hand.Right ? hands.rightHand : hands.leftHand;
             if (hands != null && hand.isTracked &&
                 hand.GetJoint(XRHandJointID.IndexTip).TryGetPose(out var index) &&
@@ -322,7 +335,8 @@ namespace CardboardXR.Quest
         {
             m_Primary = pointer.Hand;
             var target = pointer.Ui.Target;
-            if (PinchRouter.IsButton(target))
+            // Grip grabs parts; it doesn't press buttons.
+            if (PinchRouter.IsButton(target) && !pointer.Grabbing)
             {
                 pointer.Claimed = false;
                 if (!pointer.Controller && now - pointer.LastClick < k_ClickLockoutSeconds)
