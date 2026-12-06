@@ -81,6 +81,8 @@ namespace CardboardXR.UI
             ["add"] = 0xe145,
             ["arrow_back"] = 0xe5c4,
             ["extension_off"] = 0xe4f5,
+            ["save"] = 0xe161,
+            ["folder_open"] = 0xe2c7,
         };
 
         // The icon's character, for a TMP text set in the icon font; empty for an unknown name.

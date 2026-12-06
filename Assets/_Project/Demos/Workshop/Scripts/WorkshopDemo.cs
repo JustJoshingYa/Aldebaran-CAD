@@ -321,6 +321,8 @@ namespace CardboardXR.Demos.Workshop
 
             m_Document = gameObject.AddComponent<CadDocument>();
             m_Document.Init(m_PartsRoot, m_PartMaterial);
+            if (m_Document.LoadFromFile(CadDocument.k_AutosaveFile, undoable: false))
+                Debug.Log($"[Workshop] Restored {m_Document.Parts.Count} parts from the autosave");
             m_Document.Changed += () => m_Dirty = true;
 
             m_Selection = new GameObject("Selection").AddComponent<SelectionView>();
@@ -384,6 +386,7 @@ namespace CardboardXR.Demos.Workshop
                 EndDepth();
             CancelShell();
             m_Guide.Hide();
+            Autosave();
             m_Input.Release();
             Debug.Log($"[Workshop] Leaving with {m_Document.Parts.Count} parts and {m_Document.Sketch.Count} sketch entities");
             // The bench is a placed object, which DemoManager removes; the parts under it go with it.
@@ -2497,6 +2500,59 @@ namespace CardboardXR.Demos.Workshop
             Debug.Log($"[Workshop] Added {part.name}; {m_Document.Parts.Count} parts");
         }
 
+        void SaveModel()
+        {
+            try
+            {
+                m_Document.SaveToFile();
+                Show("Saved. Tap Open to bring it back.");
+            }
+            catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException)
+            {
+                Show($"Couldn't save: {e.Message}", 6f);
+            }
+        }
+
+        void OpenModel()
+        {
+            if (!CadDocument.HasFile(CadDocument.k_SaveFile))
+            {
+                Show("Nothing saved yet: tap Save first.");
+                return;
+            }
+            FinishPinch();
+            ExitSketch();
+            CancelShell();
+            SetFaceTool(FaceTool.None);
+            if (m_Document.LoadFromFile())
+                Show("Opened your save. Undo brings back what was here.", 6f);
+            else
+                Show("The save couldn't be read.", 6f);
+            m_Dirty = true;
+        }
+
+        void Autosave()
+        {
+            if (m_Document == null)
+                return;
+            try
+            {
+                m_Document.SaveToFile(CadDocument.k_AutosaveFile);
+            }
+            catch (System.Exception e) when (e is System.IO.IOException || e is System.UnauthorizedAccessException)
+            {
+                Debug.LogWarning($"[Workshop] Autosave failed: {e.Message}");
+            }
+        }
+
+        void OnApplicationPause(bool paused)
+        {
+            if (paused)
+                Autosave();
+        }
+
+        void OnApplicationQuit() => Autosave();
+
         void Export()
         {
             var path = CadStlExporter.Export(m_Document.Parts, m_PartsRoot);
@@ -2592,6 +2648,8 @@ namespace CardboardXR.Demos.Workshop
                     settings[0],
                     settings[1],
                     new ToolRing.Tool("bench", "open_with", "Bench", MoveBench),
+                    new ToolRing.Tool("save", "save", "Save", SaveModel),
+                    new ToolRing.Tool("open", "folder_open", "Open", OpenModel),
                     new ToolRing.Tool("export", "file_download", "Export", Export),
                     new ToolRing.Tool("plugins", "extension", "Plugins", () => m_Ring.Show(k_PluginBar)),
                 });

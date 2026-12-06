@@ -405,23 +405,47 @@ namespace CardboardXR.Demos.Workshop
             RaiseChanged();
         }
 
-        public string SaveToFile(string fileName = "model.json")
+        public const string k_SaveFile = "model.json";
+        public const string k_AutosaveFile = "autosave.json";
+
+        public static bool HasFile(string fileName) => File.Exists(Path.Combine(SaveDirectory, fileName));
+
+        // Writes a temp file first so a crash can't corrupt saves.
+        public string SaveToFile(string fileName = k_SaveFile)
         {
             Directory.CreateDirectory(SaveDirectory);
             var path = Path.Combine(SaveDirectory, fileName);
-            File.WriteAllText(path, Serialize());
+            var temp = path + ".tmp";
+            File.WriteAllText(temp, Serialize());
+            if (File.Exists(path))
+                File.Delete(path);
+            File.Move(temp, path);
             return path;
         }
 
-        public bool LoadFromFile(string fileName = "model.json")
+        // Undoable unless restoring at launch. False if missing or unreadable.
+        public bool LoadFromFile(string fileName = k_SaveFile, bool undoable = true)
         {
             var path = Path.Combine(SaveDirectory, fileName);
             if (!File.Exists(path))
                 return false;
-            var json = File.ReadAllText(path);
-            BeginChange();
+            string json;
+            try
+            {
+                json = File.ReadAllText(path);
+                if (JsonUtility.FromJson<DocumentData>(json) == null)
+                    return false;
+            }
+            catch (Exception e) when (e is IOException || e is ArgumentException || e is UnauthorizedAccessException)
+            {
+                Debug.LogWarning($"[Workshop] Couldn't read {path}: {e.Message}");
+                return false;
+            }
+            if (undoable)
+                BeginChange();
             Restore(json);
-            EndChange();
+            if (undoable)
+                EndChange();
             return true;
         }
 
