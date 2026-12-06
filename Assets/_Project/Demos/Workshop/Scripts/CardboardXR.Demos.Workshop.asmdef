@@ -9,7 +9,8 @@
         "UnityEngine.UI",
         "CardboardXR.UI",
         "Unity.TextMeshPro",
-        "Unity.InputSystem"
+        "Unity.InputSystem",
+        "CardboardXR.Telemetry"
     ],
     "includePlatforms": [],
     "excludePlatforms": [],

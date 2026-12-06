@@ -770,5 +770,44 @@ namespace CardboardXR.Demos.Workshop.Tests
             Assert.That(b.max.y, Is.EqualTo(21f).Within(1e-3f), "starting just outside");
             Assert.That(b.min.y, Is.EqualTo(-10f).Within(1e-3f), "going down into the part");
         }
+
+        [Test]
+        public void PointingPicksTheSmallestShapeUnderIt()
+        {
+            var profiles = SketchMath.Profiles(new[]
+            {
+                new SketchEntity(SketchKind.Rectangle, new Vector2(-50f, -50f), new Vector2(50f, 50f)),
+                new SketchEntity(SketchKind.Circle, new Vector2(0f, 0f), new Vector2(10f, 0f)),
+                new SketchEntity(SketchKind.Polygon, new Vector2(100f, 0f), new Vector2(110f, 0f), 6),
+            });
+            Assert.That(profiles.Count, Is.EqualTo(3));
+            Assert.That(SketchMath.ProfileAt(profiles, new Vector2(2f, 2f)), Is.EqualTo(1), "the circle inside the rectangle");
+            Assert.That(SketchMath.ProfileAt(profiles, new Vector2(30f, 30f)), Is.EqualTo(0), "the rectangle, outside the circle");
+            Assert.That(SketchMath.ProfileAt(profiles, new Vector2(103f, 2f)), Is.EqualTo(2), "the hexagon");
+            Assert.That(SketchMath.ProfileAt(profiles, new Vector2(200f, 0f)), Is.EqualTo(-1), "nothing there");
+
+            var loop = SketchMath.Profiles(new[]
+            {
+                Line(0f, 0f, 40f, 0f), Line(40f, 0f, 40f, 40f), Line(40f, 40f, 20f, 10f), Line(20f, 10f, 0f, 0f),
+            });
+            Assert.That(loop.Count, Is.EqualTo(1));
+            Assert.That(SketchMath.ProfileAt(loop, new Vector2(35f, 5f)), Is.EqualTo(0), "inside the drawn loop");
+            Assert.That(SketchMath.ProfileAt(loop, new Vector2(10f, 20f)), Is.EqualTo(-1), "in its notch");
+            Assert.That(SketchMath.ProfileOutline(loop[0]).Count, Is.EqualTo(5), "closed");
+        }
+
+        [Test]
+        public void TheDepthFollowsThePointerEvenLookingDownTheLine()
+        {
+            // A sketch on the bench extrudes up; the user is in front of it, above it.
+            var viewer = new Vector3(0f, 450f, -400f);
+            Assert.That(WorkshopMath.RayToLinePlane(Vector3.zero, Vector3.up, viewer, new Vector3(0f, 40f, -400f), Vector3.forward, out var hit));
+            Assert.That(hit.y, Is.EqualTo(40f).Within(1e-3f), "pointing level at 40 mm up");
+            var down = (new Vector3(0f, 25f, 0f) - viewer).normalized;
+            Assert.That(WorkshopMath.RayToLinePlane(Vector3.zero, Vector3.up, viewer, viewer, down, out hit));
+            Assert.That(hit.y, Is.EqualTo(25f).Within(1e-2f), "pointing down from the eyes");
+            Assert.That(WorkshopMath.RayToLinePlane(Vector3.zero, Vector3.up, new Vector3(0f, 500f, 0f), viewer, down, out _), Is.False,
+                "the viewer right on the line");
+        }
     }
 }

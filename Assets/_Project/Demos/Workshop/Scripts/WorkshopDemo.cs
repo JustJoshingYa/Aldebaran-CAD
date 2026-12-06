@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using CardboardXR.Hands;
 using CardboardXR.Stereo;
+using CardboardXR.Telemetry;
 using CardboardXR.UI;
 using TMPro;
 using UnityEngine;
@@ -31,8 +32,9 @@ namespace CardboardXR.Demos.Workshop
     //     its outline where it would go (BenchGuide).
     //   - Sketch: Undo/Redo | Line, Rectangle, Centre rectangle, Circle, Polygon (tap again for 3 to 8
     //     sides) | Origin, Erase | Extrude, Cut, Clear | Grid, Snap | Done. Extrude and Cut then ask
-    //     for a depth (Depth bar: Cancel, Through all, Done), previewing the result: drag along the
-    //     shape or turn the dial, then select without dragging or Done. A cut with a depth is a pocket. A new sketch goes where the next pinch points: on the bench, or on a flat face of a
+    //     what and how far (Depth bar: Cancel, Through all, Done): select the closed shapes to use
+    //     (and, for Extrude, faces of parts), again to drop one, previewing the result; drag or turn
+    //     the dial for the depth; Done makes it. Shapes not picked stay. A cut with a depth is a pocket. A new sketch goes where the next pinch points: on the bench, or on a flat face of a
     //     part (top, side, end), with its origin where the pinch was, snapped (SketchPlane). Positions
     //     in it are measured from that origin. Origin chooses again while the sketch is empty.
     //     Drawing works like a mouse where the ray meets the sketch: a pinch places the entity's origin
@@ -186,11 +188,24 @@ namespace CardboardXR.Demos.Workshop
         CadPart m_SurfacePart;
         Vector3 m_SurfaceMm;
         Vector3 m_SurfaceNormal;
-        // Extrude's depth stage started from a part's face rather than the sketch.
-        bool m_DepthFromFace;
-        CadPart m_DepthFacePart;
-        PartFace m_DepthFace;
+        // What Extrude or Cut will make: the sketch's closed shapes (indices into m_StageProfiles) and,
+        // for Extrude, faces of parts, picked by pointing; and what the pointer is on to pick or drop.
+        List<SketchProfile> m_StageProfiles = new();
+        readonly HashSet<int> m_DepthProfiles = new();
+        readonly List<(CadPart part, PartFace face)> m_DepthFaces = new();
         Vector3 m_DepthNormal;
+        int m_HoverProfile = -1;
+        bool m_HoverStageFace;
+        CadPart m_HoverStagePart;
+        PartFace m_HoverStageFaceKind;
+        // What the select in progress began on, picked or dropped if it's let go without dragging.
+        int m_PressProfile = -1;
+        bool m_PressHasFace;
+        CadPart m_PressPart;
+        PartFace m_PressFace;
+        bool m_PressPicked;
+        // The depth's arrow's label.
+        TextMeshPro m_DepthText;
         bool m_FaceDrag;
         bool m_FaceHasGrab;
         CadPart m_FacePart;
@@ -255,6 +270,7 @@ namespace CardboardXR.Demos.Workshop
 
         RectTransform m_Panel;
         TMP_Text m_Hint;
+        TMP_Text m_SessionText;
         TMP_Text m_SelectedText;
         string m_Message;
         float m_MessageUntil;
@@ -320,6 +336,16 @@ namespace CardboardXR.Demos.Workshop
             m_Faces = new GameObject("Face Highlights").AddComponent<FaceHighlights>();
             m_Faces.transform.SetParent(m_PartsRoot, false);
             m_Faces.Init(m_LineMaterial);
+
+            m_DepthText = new GameObject("Depth Label").AddComponent<TextMeshPro>();
+            m_DepthText.transform.SetParent(transform, false);
+            m_DepthText.alignment = TextAlignmentOptions.Center;
+            m_DepthText.textWrappingMode = TextWrappingModes.NoWrap;
+            m_DepthText.fontStyle = FontStyles.Bold;
+            m_DepthText.fontSize = 10f;
+            m_DepthText.color = Color.white;
+            m_DepthText.rectTransform.sizeDelta = new Vector2(30f, 3f);
+            m_DepthText.gameObject.SetActive(false);
 
             m_Guide = new GameObject("Bench Guide").AddComponent<BenchGuide>();
             m_Guide.transform.SetParent(transform, false);
@@ -474,11 +500,11 @@ namespace CardboardXR.Demos.Workshop
         {
             if (m_DepthDragging)
             {
-                // A select that didn't drag makes it, as a click would.
+                // A select that didn't drag, on a shape picked already, drops it, as a click would.
                 m_DepthDragging = false;
                 m_Input.SetPressed(hand, false);
-                if (!m_DepthMoved && !lost)
-                    CommitDepth();
+                if (!m_DepthMoved && !lost && !m_PressPicked)
+                    DropPress();
                 return;
             }
             if (lost && (m_Dragged != null || m_SketchPinch))
@@ -931,15 +957,21 @@ namespace CardboardXR.Demos.Workshop
             m_SketchView.SetCursor(m_Cursor, m_CursorOnPoint, label);
         }
 
-        // ---------- extrude and cut, with a depth ----------
+        // ---------- extrude and cut: pick, then a depth ----------
 
-        // Extrude and Cut ask how far first: the new parts (or the cut parts) show as they'd be made,
-        // and the depth follows a drag along the sketch's normal, or the dial, in grid steps. A select
-        // without dragging, Confirm, Done or the same tool again makes it; Cancel goes back. Cut starts
-        // through everything; giving it a depth makes a pocket that deep.
+        // Extrude and Cut ask what and how far first. Pick the sketch's closed shapes (and, for
+        // Extrude, faces of parts) by pointing inside them and selecting; select a picked one again
+        // (without dragging) to drop it. The picked ones are outlined green and show as they'd be made
+        // (new parts, or the parts cut), with an arrow and label for the depth. The depth follows a
+        // drag (from anywhere, or straight on from picking a shape: press on it and pull) or the dial,
+        // in grid steps. Done, Confirm or the same tool again makes it, as one undo step;
+        // Cancel goes back. Shapes not picked stay in the sketch. Cut starts through everything;
+        // giving it a depth makes a pocket that deep.
         void Extrude() => StartDepth(cut: false);
 
         void Cut() => StartDepth(cut: true);
+
+        int PickCount => m_DepthProfiles.Count + m_DepthFaces.Count;
 
         void StartDepth(bool cut)
         {
@@ -957,8 +989,8 @@ namespace CardboardXR.Demos.Workshop
                 Show($"Put the workbench down first: point at a table and {m_Input.SelectVerb}.");
                 return;
             }
-            var plan = m_Document.PlanExtrude(1f);
-            if (plan.Count == 0)
+            var profiles = SketchMath.Profiles(m_Document.Sketch);
+            if (profiles.Count == 0)
             {
                 // No sketch to use: in the part studio, pick a face instead.
                 if (m_Mode == Mode.Part && m_Document.Parts.Count > 0)
@@ -974,63 +1006,226 @@ namespace CardboardXR.Demos.Workshop
                 Show("Nothing to cut: draw the shape over a part.");
                 return;
             }
+            BeginStage(cut, profiles);
+            AfterPickChange();
+            Debug.Log($"[Workshop] {(cut ? "Cut" : "Extrude")}: picking from {profiles.Count} shapes");
+        }
+
+        // Extrude from a part's face: it's picked, and more shapes and faces can be.
+        void StartFaceExtrude(CadPart part, PartFace face)
+        {
+            BeginStage(false, SketchMath.Profiles(m_Document.Sketch));
+            m_DepthFaces.Add((part, face));
+            AfterPickChange();
+            Debug.Log($"[Workshop] Extrude: from the {FaceMath.Name(face)} of {part.name}");
+        }
+
+        void BeginStage(bool cut, List<SketchProfile> profiles)
+        {
             FinishPinch();
             CancelEntity();
             EndDialChange();
             m_PickingPlane = false;
-            var sum = Vector3.zero;
-            foreach (var data in plan)
-                sum += data.positionMm;
-            m_DepthAnchorMm = sum / plan.Count;
-            m_DepthNormal = m_Document.SketchPlane.Normal;
-            m_DepthFromFace = false;
             SetFaceTool(FaceTool.None);
+            m_StageProfiles = profiles;
+            m_DepthProfiles.Clear();
+            m_DepthFaces.Clear();
+            m_HoverProfile = -1;
+            m_HoverStageFace = false;
             m_DepthStage = true;
             m_DepthCut = cut;
             m_ThroughAll = cut;
             m_DepthMm = cut ? m_LastCutMm : m_LastExtrudeMm;
             m_Ring.Show(k_DepthBar);
-            UpdateDepthPreview();
             m_Dirty = true;
-            Debug.Log($"[Workshop] {(cut ? "Cut" : "Extrude")}: choosing the depth for {plan.Count} profiles");
         }
 
-        // Extrude from a part's face: a new part grows out of it, with the depth chosen as for a sketch.
-        void StartFaceExtrude(CadPart part, PartFace face)
+        // After picking or dropping: where the depth is dragged from (the picks' middle), which way
+        // (the sketch's normal, or the face's when only faces are picked), and the preview.
+        void AfterPickChange()
         {
-            FinishPinch();
-            EndDialChange();
-            m_FaceTool = FaceTool.None;
-            m_DepthFromFace = true;
-            m_DepthFacePart = part;
-            m_DepthFace = face;
-            m_DepthAnchorMm = FaceMath.Center(part.Data, face);
-            m_DepthNormal = FaceMath.Normal(part.Data, face);
-            m_DepthStage = true;
-            m_DepthCut = false;
-            m_ThroughAll = false;
-            m_DepthMm = m_LastExtrudeMm;
-            m_Ring.Show(k_DepthBar);
+            var sum = Vector3.zero;
+            var count = 0;
+            foreach (var data in m_Document.PlanExtrude(0f, m_DepthProfiles.Count > 0 || m_DepthFaces.Count > 0 ? m_DepthProfiles : null))
+            {
+                sum += data.positionMm;
+                count++;
+            }
+            foreach (var (part, face) in m_DepthFaces)
+            {
+                if (part == null)
+                    continue;
+                sum += FaceMath.Center(part.Data, face);
+                count++;
+            }
+            if (count > 0)
+                m_DepthAnchorMm = sum / count;
+            m_DepthNormal = m_DepthProfiles.Count == 0 && m_DepthFaces.Count > 0 && m_DepthFaces[0].part != null
+                ? FaceMath.Normal(m_DepthFaces[0].part.Data, m_DepthFaces[0].face)
+                : m_Document.SketchPlane.Normal;
             UpdateDepthPreview();
             m_Dirty = true;
-            Debug.Log($"[Workshop] Extrude: from the {FaceMath.Name(face)} of {part.name}");
+        }
+
+        // Whether what the select began on is picked already.
+        bool PressIsPicked() =>
+            m_PressProfile >= 0 ? m_DepthProfiles.Contains(m_PressProfile)
+            : m_PressHasFace && m_DepthFaces.FindIndex(f => f.part == m_PressPart && f.face == m_PressFace) >= 0;
+
+        // Picks what the select began on; false if there's nothing there to pick.
+        bool PickPress()
+        {
+            if (m_PressProfile >= 0)
+            {
+                m_DepthProfiles.Add(m_PressProfile);
+            }
+            else if (m_PressHasFace && m_PressPart != null)
+            {
+                if (!FaceMath.CanExtrude(m_PressPart.Data, m_PressFace))
+                {
+                    Show("Extrude works on the flat faces of boxes and the ends of cylinders and extruded shapes.", 3f);
+                    return false;
+                }
+                m_DepthFaces.Add((m_PressPart, m_PressFace));
+            }
+            else
+            {
+                return false;
+            }
+            m_Input.Haptic(m_Hand, 0.4f, 0.03f);
+            AfterPickChange();
+            return true;
+        }
+
+        void DropPress()
+        {
+            if (m_PressProfile >= 0)
+                m_DepthProfiles.Remove(m_PressProfile);
+            else if (m_PressHasFace)
+                m_DepthFaces.RemoveAll(f => f.part == m_PressPart && f.face == m_PressFace);
+            else
+                return;
+            m_Input.Haptic(m_Hand, 0.25f, 0.02f);
+            AfterPickChange();
+        }
+
+        // What the pointer is on that can be picked: a shape of the sketch, or (for Extrude) a face
+        // of a part, whichever is nearer along the ray.
+        void UpdateStageHover()
+        {
+            var wasProfile = m_HoverProfile;
+            var wasFace = m_HoverStageFace ? (m_HoverStagePart, m_HoverStageFaceKind) : default;
+            m_HoverProfile = -1;
+            m_HoverStageFace = false;
+            var ray = PointerRay();
+            var best = float.MaxValue;
+            if (RayToSketch(ray, out var sketchMm, out var distance))
+            {
+                var index = SketchMath.ProfileAt(m_StageProfiles, sketchMm);
+                if (index >= 0)
+                {
+                    m_HoverProfile = index;
+                    best = distance * CadUnits.MmPerMetre;
+                }
+            }
+            // A sketch on a part's face lies right on it: the shape wins unless the face is clearly nearer.
+            if (!m_DepthCut && FaceUnderPointer(null, out var part, out var face, out var hit, out _) &&
+                Vector3.Distance(hit, ToBenchMm(ray.origin)) < best - 2f)
+            {
+                m_HoverProfile = -1;
+                m_HoverStageFace = true;
+                m_HoverStagePart = part;
+                m_HoverStageFaceKind = face;
+            }
+            var changed = m_HoverProfile != wasProfile ||
+                          (m_HoverStageFace ? (m_HoverStagePart, m_HoverStageFaceKind) : default) != wasFace;
+            if (changed && (m_HoverProfile >= 0 || m_HoverStageFace))
+                m_Input.Haptic(m_Hand, 0.15f, 0.015f);
+        }
+
+        // Outlines the picked shapes and faces (green) and the one under the pointer.
+        void DrawStagePicks()
+        {
+            var picked = new Color(0.3f, 1f, 0.5f);
+            var hover = new Color(0.3f, 0.85f, 1f);
+            var plane = m_Document.SketchPlane;
+            List<Vector3> ProfileLoop(int index)
+            {
+                var loop = new List<Vector3>();
+                foreach (var p in SketchMath.ProfileOutline(m_StageProfiles[index]))
+                    loop.Add(plane.ToBench(p, 0.6f));
+                return loop;
+            }
+            foreach (var index in m_DepthProfiles)
+            {
+                if (index < m_StageProfiles.Count)
+                    m_Faces.AddLoop(ProfileLoop(index), picked, 2.5f);
+            }
+            foreach (var (part, face) in m_DepthFaces)
+            {
+                if (part != null)
+                    m_Faces.Add(part.Data, face, picked, 2.5f);
+            }
+            DrawDepthArrow();
+            if (m_HoverProfile >= 0)
+                m_Faces.AddLoop(ProfileLoop(m_HoverProfile), hover);
+            else if (m_HoverStageFace)
+                m_Faces.Add(m_HoverStagePart.Data, m_HoverStageFaceKind,
+                    FaceMath.CanExtrude(m_HoverStagePart.Data, m_HoverStageFaceKind) ? hover : new Color(1f, 0.35f, 0.3f));
+        }
+
+        // An arrow from the picks' middle as far as they go (into the face for a cut), with the depth
+        // on it, facing the user.
+        void DrawDepthArrow()
+        {
+            var show = PickCount > 0;
+            if (m_DepthText.gameObject.activeSelf != show)
+                m_DepthText.gameObject.SetActive(show);
+            if (!show)
+                return;
+            var normal = m_DepthNormal.normalized;
+            var into = m_DepthCut && !m_Document.SketchPlane.IsBench;
+            var length = m_DepthCut && m_ThroughAll ? ThroughDepthMm() : m_DepthMm;
+            var tip = m_DepthAnchorMm + normal * (into ? -length : length);
+            var head = (tip - m_DepthAnchorMm).normalized;
+            var side = Vector3.Cross(head, Mathf.Abs(Vector3.Dot(head, Vector3.up)) > 0.9f ? Vector3.forward : Vector3.up).normalized;
+            var barb = Mathf.Clamp(length * 0.15f, 2f, 8f);
+            m_Faces.AddLoop(new List<Vector3> { m_DepthAnchorMm, tip }, Color.white, 1.2f);
+            m_Faces.AddLoop(new List<Vector3> { tip - head * barb + side * barb * 0.6f, tip, tip - head * barb - side * barb * 0.6f },
+                Color.white, 1.2f);
+
+            m_DepthText.text = m_DepthCut && m_ThroughAll ? "through all" : $"{CadUnits.Mm(m_DepthMm)} mm";
+            var world = m_PartsRoot.TransformPoint(tip * CadUnits.MetresPerMm);
+            var eye = m_Input.Head.position;
+            var distance = Vector3.Distance(eye, world);
+            var position = world + Vector3.up * Mathf.Max(0.01f, distance * 0.03f);
+            m_DepthText.transform.SetPositionAndRotation(position, Quaternion.LookRotation(position - eye, Vector3.up));
+            m_DepthText.transform.localScale = Vector3.one * distance * 0.03f;
         }
 
         void CommitDepth()
         {
             if (!m_DepthStage)
                 return;
+            if (PickCount == 0)
+            {
+                Show($"Pick at least one {(m_DepthCut ? "shape" : "shape or face")} first: point at it and {m_Input.SelectVerb}.", 3f);
+                return;
+            }
             var cut = m_DepthCut;
             var depth = m_DepthMm;
             var throughAll = m_ThroughAll;
+            var profiles = new List<int>(m_DepthProfiles);
+            var faces = new List<(CadPart part, PartFace face)>(m_DepthFaces);
             EndDepth();
+            var left = "";
             if (cut)
             {
                 var started = Time.realtimeSinceStartup;
-                var count = m_Document.Cut(throughAll ? null : depth);
+                var count = m_Document.Cut(throughAll ? null : depth, profiles);
                 if (count == 0)
                 {
-                    Show("Nothing to cut: draw the shape over a part.");
+                    Show("Nothing to cut: the shapes picked aren't over a part.");
                     return;
                 }
                 if (!throughAll)
@@ -1038,28 +1233,34 @@ namespace CardboardXR.Demos.Workshop
                 var how = throughAll
                     ? m_Document.SketchPlane.IsBench ? "up through everything" : "into the face, all the way through"
                     : $"{CadUnits.Mm(depth)} mm deep";
-                Debug.Log($"[Workshop] Cut {count} parts {how} in {(Time.realtimeSinceStartup - started) * 1000f:F0} ms");
-                ExitSketch();
-                Show($"Cut {(count == 1 ? "1 part" : $"{count} parts")} {how}. Undo to put it back.", 5f);
+                Debug.Log($"[Workshop] Cut {count} parts with {profiles.Count} shapes {how} in {(Time.realtimeSinceStartup - started) * 1000f:F0} ms");
+                left = LeaveSketchIfDone();
+                Show($"Cut {(count == 1 ? "1 part" : $"{count} parts")} {how}.{left} Undo to put it back.", 5f);
+                return;
             }
-            else
+
+            m_Document.BeginChange();
+            var made = profiles.Count > 0 ? m_Document.Extrude(depth, profiles) : new List<CadPart>();
+            foreach (var (part, face) in faces)
             {
-                if (m_DepthFromFace)
-                {
-                    if (m_DepthFacePart == null)
-                        return;
-                    var grown = m_Document.AddPart(FaceMath.ExtrudeFace(m_DepthFacePart.Data, m_DepthFace, depth), keepColor: true);
-                    m_LastExtrudeMm = depth;
-                    Debug.Log($"[Workshop] Extruded the {FaceMath.Name(m_DepthFace)} of {m_DepthFacePart.name} {CadUnits.Mm(depth)} mm: {grown.name}");
-                    Show($"Extruded the {FaceMath.Name(m_DepthFace)} {CadUnits.Mm(depth)} mm.", 4f);
-                    return;
-                }
-                var made = m_Document.Extrude(depth);
-                m_LastExtrudeMm = depth;
-                Debug.Log($"[Workshop] Extruded {made.Count} profiles {CadUnits.Mm(depth)} mm; {m_Document.Parts.Count} parts");
-                ExitSketch();
-                Show($"Extruded {made.Count} {(made.Count == 1 ? "shape" : "shapes")} {CadUnits.Mm(depth)} mm.", 4f);
+                if (part != null)
+                    made.Add(m_Document.AddPart(FaceMath.ExtrudeFace(part.Data, face, depth), keepColor: true));
             }
+            m_Document.EndChange();
+            m_LastExtrudeMm = depth;
+            Debug.Log($"[Workshop] Extruded {profiles.Count} shapes and {faces.Count} faces {CadUnits.Mm(depth)} mm; {m_Document.Parts.Count} parts");
+            left = LeaveSketchIfDone();
+            Show($"Extruded {made.Count} {(made.Count == 1 ? "shape" : "shapes")} {CadUnits.Mm(depth)} mm.{left}", 4f);
+        }
+
+        // Back to the part studio once the sketch has nothing closed left to use; otherwise stays, and
+        // says so.
+        string LeaveSketchIfDone()
+        {
+            if (SketchMath.Profiles(m_Document.Sketch).Count > 0)
+                return " The shapes you didn't pick are still in the sketch.";
+            ExitSketch();
+            return "";
         }
 
         void CancelDepth()
@@ -1075,6 +1276,9 @@ namespace CardboardXR.Demos.Workshop
         {
             m_DepthStage = false;
             m_DepthDragging = false;
+            m_DepthText.gameObject.SetActive(false);
+            m_HoverProfile = -1;
+            m_HoverStageFace = false;
             RestoreCutPreview();
             foreach (var preview in m_Previews)
             {
@@ -1091,28 +1295,40 @@ namespace CardboardXR.Demos.Workshop
             RestoreCutPreview();
             if (!m_DepthCut)
             {
-                var plan = m_DepthFromFace
-                    ? m_DepthFacePart != null
-                        ? new List<PartData> { FaceMath.ExtrudeFace(m_DepthFacePart.Data, m_DepthFace, m_DepthMm) }
-                        : new List<PartData>()
-                    : m_Document.PlanExtrude(m_DepthMm);
+                var plan = new List<PartData>();
+                foreach (var data in m_Document.PlanExtrude(m_DepthMm, m_DepthProfiles))
+                {
+                    var preview = data;
+                    preview.colorIndex = 1;
+                    plan.Add(preview);
+                }
+                foreach (var (part, face) in m_DepthFaces)
+                {
+                    if (part != null)
+                        plan.Add(FaceMath.ExtrudeFace(part.Data, face, m_DepthMm));
+                }
                 for (var i = 0; i < plan.Count; i++)
                 {
-                    var data = plan[i];
-                    if (!m_DepthFromFace)
-                        data.colorIndex = 1;
                     if (i < m_Previews.Count)
                     {
-                        m_Previews[i].SetData(data);
+                        m_Previews[i].SetData(plan[i]);
                         continue;
                     }
-                    var preview = CadPart.Create(m_PartsRoot, m_PartMaterial, data);
+                    var preview = CadPart.Create(m_PartsRoot, m_PartMaterial, plan[i]);
                     preview.name = "Extrude Preview";
                     m_Previews.Add(preview);
                 }
+                for (var i = m_Previews.Count - 1; i >= plan.Count; i--)
+                {
+                    if (m_Previews[i] != null)
+                        Destroy(m_Previews[i].gameObject);
+                    m_Previews.RemoveAt(i);
+                }
                 return;
             }
-            foreach (var pair in m_Document.PlanCut(m_ThroughAll ? null : m_DepthMm, out _))
+            if (m_DepthProfiles.Count == 0)
+                return;
+            foreach (var pair in m_Document.PlanCut(m_ThroughAll ? null : m_DepthMm, out _, m_DepthProfiles))
             {
                 m_CutOriginals[pair.Key] = pair.Key.Data;
                 pair.Key.SetData(pair.Value);
@@ -1160,9 +1376,16 @@ namespace CardboardXR.Demos.Workshop
             m_Dirty = true;
         }
 
-        // A select in the depth stage: drags the depth (or, let go without dragging, makes it).
+        // A select in the depth stage: picks the shape or face it's on, if it isn't yet, and drags the
+        // depth; let go without dragging on one picked before, it drops it.
         bool BeginDepthDrag()
         {
+            m_PressProfile = m_HoverProfile;
+            m_PressHasFace = m_HoverStageFace;
+            m_PressPart = m_HoverStagePart;
+            m_PressFace = m_HoverStageFaceKind;
+            // Pressing on a shape not picked picks it at once, so a press and pull picks and sizes it.
+            m_PressPicked = !PressIsPicked() && PickPress();
             m_DepthDragging = true;
             m_DepthMoved = false;
             m_DepthHasGrab = DepthAlong(out m_DepthGrabAlong);
@@ -1172,13 +1395,22 @@ namespace CardboardXR.Demos.Workshop
         }
 
         // How far along the sketch's normal (through the profiles' middle) the pointer is, in mm.
+        // The pointer is followed on a plane through that line, turned to face the user, so the depth
+        // follows the pointer up and down even looking straight down the line (at a sketch on the
+        // bench, say).
         bool DepthAlong(out float along)
         {
             along = 0f;
             var ray = PointerRay();
-            var normal = m_DepthNormal;
-            if (!HandleMath.ClosestOnLine(m_DepthAnchorMm, normal, ToBenchMm(ray.origin),
-                    m_PartsRoot.InverseTransformDirection(ray.direction), out var point))
+            var origin = ToBenchMm(ray.origin);
+            var direction = m_PartsRoot.InverseTransformDirection(ray.direction);
+            var normal = m_DepthNormal.normalized;
+            if (WorkshopMath.RayToLinePlane(m_DepthAnchorMm, normal, ToBenchMm(m_Input.Head.position), origin, direction, out var onPlane))
+            {
+                along = Vector3.Dot(onPlane - m_DepthAnchorMm, normal);
+                return true;
+            }
+            if (!HandleMath.ClosestOnLine(m_DepthAnchorMm, normal, origin, direction, out var point))
                 return false;
             along = Vector3.Dot(point - m_DepthAnchorMm, normal);
             return true;
@@ -1585,7 +1817,14 @@ namespace CardboardXR.Demos.Workshop
                     out m_SurfacePart, out m_SurfaceMm, out m_SurfaceNormal);
             }
 
+            if (m_DepthStage && !m_DepthDragging)
+                UpdateStageHover();
+
             m_Faces.Begin();
+            if (m_DepthStage)
+                DrawStagePicks();
+            else if (m_DepthText.gameObject.activeSelf)
+                m_DepthText.gameObject.SetActive(false);
             var good = new Color(0.3f, 1f, 0.5f);
             if (m_ShellStage && m_ShellPart != null)
             {
@@ -1912,6 +2151,7 @@ namespace CardboardXR.Demos.Workshop
         {
             if (m_Input == null)
                 return;
+            UpdateSessionText();
             if (m_Dragged == null && !m_SketchPinch && !m_InGrace && !m_HandleDrag && !m_DepthDragging && !m_FaceDrag)
                 m_Hand = m_Input.PrimaryHand;
             var tracking = HandTracking();
@@ -1980,8 +2220,14 @@ namespace CardboardXR.Demos.Workshop
             if (m_Mode == Mode.Part && m_FaceTool != FaceTool.None)
                 return FaceToolHint(verb);
             if (m_DepthStage)
-                return $"{DepthLabel()}. {Capital(verb)} and drag along the shape, or use the stick, to change it. " +
-                       $"{Capital(verb)} without dragging (or Done) to make it; Cancel to go back.";
+            {
+                var what = m_DepthCut ? "shapes" : "shapes or faces";
+                if (PickCount == 0)
+                    return $"Point inside a {(m_DepthCut ? "shape" : "shape (or at a part's face)")} and {verb} to pick it. " +
+                           "Hold and pull to set the depth too.";
+                return $"{DepthLabel()}, {PickCount} picked. {Capital(verb)} more {what} to add them (a picked one again drops it). " +
+                       "Hold and drag up or down, or use the stick, for the depth. Done to make it.";
+            }
             if (m_Mode == Mode.Sketch)
             {
                 if (m_PickingPlane)
@@ -2230,6 +2476,7 @@ namespace CardboardXR.Demos.Workshop
             m_Panel = WorldUi.Panel("Workshop Panel", transform, size, k_PanelDistance);
             m_Hint = M3.Text("Hint", m_Panel, "", M3Theme.Type.BodyLarge, new Vector2(0f, 120f), new Vector2(440f, 56f));
             m_SelectedText = M3.Text("Selected", m_Panel, "", M3Theme.Type.TitleMedium, new Vector2(0f, 74f), new Vector2(440f, 32f));
+            m_SessionText = M3.Text("Session", m_Panel, "", M3Theme.Type.LabelLarge, new Vector2(0f, -148f), new Vector2(440f, 24f));
 
             float Grid() => CadSnap.GridMm;
             float Angle() => CadSnap.AngleStep;
@@ -2260,6 +2507,13 @@ namespace CardboardXR.Demos.Workshop
                 var plus = M3.Button($"{field.Label} +", m_Panel, "+", M3Button.Variant.Outlined, new Vector2(x + 84f, y), () => Step(field, +1), width: 48f);
                 m_FieldViews.Add((field, value, minus, plus));
             }
+        }
+
+        void UpdateSessionText()
+        {
+            var text = TelemetryClient.Display == null ? "" : $"Session {TelemetryClient.Display}";
+            if (m_SessionText != null && m_SessionText.text != text)
+                m_SessionText.text = text;
         }
 
         void Refresh()
@@ -2319,13 +2573,14 @@ namespace CardboardXR.Demos.Workshop
             m_Ring.SetSelected("erase", m_Tool == SketchTool.Erase);
             m_Ring.SetLabel("polygon", SketchEntity.PolygonName(m_PolygonSides));
             m_Ring.SetInteractable("through", m_DepthCut);
+            m_Ring.SetInteractable("depthdone", PickCount > 0);
             m_Ring.SetSelected("through", m_DepthCut && m_ThroughAll);
             m_Ring.SetLabel("grid", $"{CadUnits.Mm(CadSnap.GridMm)} mm");
             m_Ring.SetLabel("snap", CadSnap.Enabled ? "Snap on" : "Snap off");
             m_Ring.SetSelected("snap", CadSnap.Enabled);
 
             if (m_DepthStage)
-                m_SelectedText.text = DepthLabel();
+                m_SelectedText.text = $"{DepthLabel()} · {PickCount} picked";
             else if (m_ShellStage)
                 m_SelectedText.text = ShellLabel();
             else if (m_FaceTool == FaceTool.Hole)
@@ -2410,6 +2665,27 @@ namespace CardboardXR.Demos.Workshop
         {
             var moved = partStartMm + (handNowMm - handStartMm);
             return new Vector3(CadSnap.Length(moved.x), partStartMm.y, CadSnap.Length(moved.z));
+        }
+
+        // Where a ray meets the plane that holds the line through point along direction (unit) and
+        // faces the viewer as squarely as it can: for dragging along the line. False if the viewer is
+        // on the line, or the ray runs along the plane or away from it.
+        public static bool RayToLinePlane(Vector3 point, Vector3 direction, Vector3 viewer, Vector3 rayOrigin, Vector3 rayDirection, out Vector3 hit)
+        {
+            hit = point;
+            var toViewer = viewer - point;
+            var facing = toViewer - direction * Vector3.Dot(toViewer, direction);
+            if (facing.sqrMagnitude < 1f)
+                return false;
+            facing.Normalize();
+            var across = Vector3.Dot(rayDirection, facing);
+            if (Mathf.Abs(across) < 1e-3f)
+                return false;
+            var t = Vector3.Dot(point - rayOrigin, facing) / across;
+            if (t <= 0f)
+                return false;
+            hit = rayOrigin + rayDirection * t;
+            return true;
         }
 
         // Hollows a box, cylinder or extruded shape, open at the top (FaceMath.TryShell for others).

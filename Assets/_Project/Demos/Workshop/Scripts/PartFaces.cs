@@ -364,7 +364,11 @@ namespace CardboardXR.Demos.Workshop
 
         public void Begin() => m_Used = 0;
 
-        public void Add(PartData data, PartFace face, Color color, float widthMm = 1.5f)
+        public void Add(PartData data, PartFace face, Color color, float widthMm = 1.5f) =>
+            AddLoop(FaceMath.Outline(data, face), color, widthMm);
+
+        // Any outline, in bench mm.
+        public void AddLoop(IReadOnlyList<Vector3> pointsMm, Color color, float widthMm = 1.5f)
         {
             if (m_Used == m_Lines.Count)
             {
@@ -379,10 +383,9 @@ namespace CardboardXR.Demos.Workshop
                 m_Lines.Add((line, material));
             }
             var (renderer, mat) = m_Lines[m_Used++];
-            var points = FaceMath.Outline(data, face);
-            renderer.positionCount = points.Count;
-            for (var i = 0; i < points.Count; i++)
-                renderer.SetPosition(i, points[i] * CadUnits.MetresPerMm);
+            renderer.positionCount = pointsMm.Count;
+            for (var i = 0; i < pointsMm.Count; i++)
+                renderer.SetPosition(i, pointsMm[i] * CadUnits.MetresPerMm);
             renderer.widthMultiplier = widthMm * CadUnits.MetresPerMm;
             if (mat != null)
                 mat.SetColor(s_BaseColor, color);

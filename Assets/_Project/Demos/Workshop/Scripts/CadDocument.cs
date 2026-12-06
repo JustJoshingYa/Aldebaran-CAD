@@ -160,10 +160,11 @@ namespace CardboardXR.Demos.Workshop
         }
 
         /// <summary>
-        /// Turns every closed region of the sketch into a part extrudedMm tall, standing on the sketch
-        /// plane, and takes those entities out of the sketch. One undo step. Returns the parts made.
+        /// Turns the closed regions of the sketch (every one, or those whose indices in
+        /// SketchMath.Profiles are in only) into parts extrudedMm tall, standing on the sketch plane,
+        /// and takes those entities out of the sketch. One undo step. Returns the parts made.
         /// </summary>
-        public List<CadPart> Extrude(float extrudedMm)
+        public List<CadPart> Extrude(float extrudedMm, ICollection<int> only = null)
         {
             var made = new List<CadPart>();
             var profiles = SketchMath.Profiles(m_Sketch);
@@ -171,9 +172,12 @@ namespace CardboardXR.Demos.Workshop
                 return made;
             BeginChange();
             var consumed = new HashSet<int>();
-            foreach (var profile in profiles)
-                consumed.UnionWith(profile.Entities);
-            foreach (var data in PlanExtrude(extrudedMm))
+            for (var i = 0; i < profiles.Count; i++)
+            {
+                if (only == null || only.Contains(i))
+                    consumed.UnionWith(profiles[i].Entities);
+            }
+            foreach (var data in PlanExtrude(extrudedMm, only))
                 made.Add(AddPart(data));
             for (var i = m_Sketch.Count - 1; i >= 0; i--)
             {
@@ -190,9 +194,9 @@ namespace CardboardXR.Demos.Workshop
         /// through everything behind; sketched on the bench, it goes up through everything. Returns how many
         /// parts were cut: none leaves the document as it was.
         /// </summary>
-        public int Cut(float? depthMm = null)
+        public int Cut(float? depthMm = null, ICollection<int> only = null)
         {
-            var cut = PlanCut(depthMm, out var consumed);
+            var cut = PlanCut(depthMm, out var consumed, only);
             if (cut.Count == 0)
                 return 0;
 
@@ -209,11 +213,15 @@ namespace CardboardXR.Demos.Workshop
         }
 
         /// <summary>The parts Extrude would make, extrudedMm tall, placed on the bench: for a preview.</summary>
-        public List<PartData> PlanExtrude(float extrudedMm)
+        public List<PartData> PlanExtrude(float extrudedMm, ICollection<int> only = null)
         {
             var parts = new List<PartData>();
-            foreach (var profile in SketchMath.Profiles(m_Sketch))
-                parts.Add(m_SketchPlane.ToBench(SketchMath.ToPart(profile, 0f, extrudedMm)));
+            var profiles = SketchMath.Profiles(m_Sketch);
+            for (var i = 0; i < profiles.Count; i++)
+            {
+                if (only == null || only.Contains(i))
+                    parts.Add(m_SketchPlane.ToBench(SketchMath.ToPart(profiles[i], 0f, extrudedMm)));
+            }
             return parts;
         }
 
@@ -222,7 +230,7 @@ namespace CardboardXR.Demos.Workshop
         /// depthMm into the face (up from the bench), or all the way through when null. consumed: the
         /// sketch entities that cut something.
         /// </summary>
-        public Dictionary<CadPart, PartData> PlanCut(float? depthMm, out HashSet<int> consumed)
+        public Dictionary<CadPart, PartData> PlanCut(float? depthMm, out HashSet<int> consumed, ICollection<int> only = null)
         {
             var cut = new Dictionary<CadPart, PartData>();
             consumed = new HashSet<int>();
@@ -230,8 +238,11 @@ namespace CardboardXR.Demos.Workshop
             if (profiles.Count == 0)
                 return cut;
             var (bottom, top) = CutMath.Depth(m_SketchPlane, m_Parts, depthMm);
-            foreach (var profile in profiles)
+            for (var index = 0; index < profiles.Count; index++)
             {
+                if (only != null && !only.Contains(index))
+                    continue;
+                var profile = profiles[index];
                 var tool = m_SketchPlane.ToBench(SketchMath.ToPart(profile, bottom, top - bottom));
                 var toolBounds = CutMath.BoundsMm(tool);
                 foreach (var part in m_Parts)

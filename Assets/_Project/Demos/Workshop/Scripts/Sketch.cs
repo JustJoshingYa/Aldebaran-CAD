@@ -308,6 +308,69 @@ namespace CardboardXR.Demos.Workshop
             return profiles;
         }
 
+        // The closed region a point is in (the smallest, where one lies inside another), as an index
+        // into profiles, or -1.
+        public static int ProfileAt(IReadOnlyList<SketchProfile> profiles, Vector2 pointMm)
+        {
+            var best = -1;
+            var bestArea = float.MaxValue;
+            for (var i = 0; i < profiles.Count; i++)
+            {
+                var profile = profiles[i];
+                float area;
+                bool inside;
+                switch (profile.Kind)
+                {
+                    case SketchKind.Rectangle:
+                    {
+                        var e = profile.Shape;
+                        var min = Vector2.Min(e.a, e.b);
+                        var max = Vector2.Max(e.a, e.b);
+                        inside = pointMm.x >= min.x && pointMm.x <= max.x && pointMm.y >= min.y && pointMm.y <= max.y;
+                        area = (max.x - min.x) * (max.y - min.y);
+                        break;
+                    }
+                    case SketchKind.Circle:
+                        inside = Vector2.Distance(pointMm, profile.Shape.a) <= profile.Shape.Radius;
+                        area = Mathf.PI * profile.Shape.Radius * profile.Shape.Radius;
+                        break;
+                    default:
+                        inside = InPolygon(pointMm, profile.Points);
+                        area = Mathf.Abs(SignedArea(profile.Points));
+                        break;
+                }
+                if (inside && area < bestArea)
+                {
+                    best = i;
+                    bestArea = area;
+                }
+            }
+            return best;
+        }
+
+        // Even-odd: whether a point is inside a closed polygon.
+        public static bool InPolygon(Vector2 p, IReadOnlyList<Vector2> points)
+        {
+            var inside = false;
+            for (int i = 0, j = points.Count - 1; i < points.Count; j = i++)
+            {
+                var a = points[i];
+                var b = points[j];
+                if ((a.y > p.y) != (b.y > p.y) && p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x)
+                    inside = !inside;
+            }
+            return inside;
+        }
+
+        // A profile's outline, closed, in sketch mm.
+        public static List<Vector2> ProfileOutline(SketchProfile profile)
+        {
+            if (profile.Kind is SketchKind.Rectangle or SketchKind.Circle)
+                return Outline(profile.Shape);
+            var points = new List<Vector2>(profile.Points) { profile.Points[0] };
+            return points;
+        }
+
         // The entity whose outline passes nearest a point, within reachMm (-1 for none), for erasing.
         public static int Nearest(IReadOnlyList<SketchEntity> entities, Vector2 pointMm, float reachMm)
         {
